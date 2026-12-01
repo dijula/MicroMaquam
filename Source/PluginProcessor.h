@@ -81,6 +81,7 @@ public:
     void resendTuning() { resendRequested = true; }
     juce::String getStatusText() const;
     int getActiveVoices() const { return activeVoices.load(); }
+    std::atomic<int> editorWidth { 0 };   // last editor size, saved with the project
 
 private:
     template <typename Sample> void processAny (juce::AudioBuffer<Sample>&, juce::MidiBuffer&);

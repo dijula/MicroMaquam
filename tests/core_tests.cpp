@@ -1,6 +1,8 @@
 // Tests du moteur MicroMaqam (sans JUCE) : g++ -std=c++17 -I../Source core_tests.cpp
 #include "core/Retuner.h"
 #include "core/Scala.h"
+#include "core/Export.h"
+#include <sstream>
 #include <cstdio>
 #include <vector>
 
@@ -20,6 +22,29 @@ static const mm::Scale& find (const std::string& name)
     std::printf ("gamme introuvable %s\n", name.c_str()); std::exit (1);
 }
 
+
+// Evaluates a .scl + .kbm pair the way Scala-compatible synths do: returns the frequency of each key (-1 = unmapped)
+static std::vector<double> evalSclKbm (const std::string& scl, const std::string& kbm)
+{
+    mm::Scale sc; std::string err;
+    if (! mm::parseScala (scl, sc, err)) { std::printf ("scl invalide : %s\n", err.c_str()); return {}; }
+    std::vector<std::string> v; std::istringstream in (kbm); std::string line;
+    while (std::getline (in, line)) { line = mm::trim (line); if (line.empty() || line[0] == '!') continue; v.push_back (line); }
+    const int mapSize = std::stoi (v[0]), first = std::stoi (v[1]), last = std::stoi (v[2]), middle = std::stoi (v[3]), ref = std::stoi (v[4]);
+    const double refFreq = std::stod (v[5]); const int octDeg = std::stoi (v[6]);
+    std::vector<int> map; for (int i = 0; i < mapSize; ++i) map.push_back (v[7 + (size_t) i] == "x" ? -1 : std::stoi (v[7 + (size_t) i]));
+    const int N = sc.size();
+    auto centsOfKey = [&] (int k, bool& ok) -> double {
+        int deg; const int rel = k - middle; ok = true;
+        if (mapSize == 0) deg = rel;
+        else { const int m = map[(size_t) mm::posMod (rel, mapSize)]; if (m < 0) { ok = false; return 0; } deg = m + mm::floorDiv (rel, mapSize) * octDeg; }
+        return sc.cents[(size_t) mm::posMod (deg, N)] + mm::floorDiv (deg, N) * sc.period; };
+    bool ok; const double refC = centsOfKey (ref, ok);
+    std::vector<double> f (128, -1.0);
+    for (int k = first; k <= last; ++k) { const double c = centsOfKey (k, ok); if (ok) f[(size_t) k] = refFreq * std::pow (2.0, (c - refC) / 1200.0); }
+    return f;
+}
+
 int main()
 {
     // --- intégrité de la base ---
@@ -29,7 +54,7 @@ int main()
         CHECK (near (s.cents[0], 0.0));
         for (int i = 1; i < s.size(); ++i) CHECK (s.cents[(size_t) i] > 0 && s.cents[(size_t) i] < s.period);
     }
-    CHECK (find ("Partch 43 tons (intonation juste)").size() == 43);
+    CHECK (find ("Partch 43-tone (just intonation)").size() == 43);
     CHECK (find ("22 shrutis").size() == 22);
     std::printf ("%d gammes intégrées\n", (int) mm::builtinScales().size());
 
@@ -68,7 +93,7 @@ int main()
     p.unmapped = mm::Unmapped::Equal12;
 
     // --- 43-EDO séquentiel ---
-    t = mm::computeTuning (find ("43-EDO (mérides de Sauveur)"), p);
+    t = mm::computeTuning (find ("43-EDO (Sauveur's merides)"), p);
     CHECK (t.sequential);
     CHECK (near (t.semis[60], 60.0));
     CHECK (near (t.semis[61], 60.0 + 12.0 / 43));
@@ -76,16 +101,16 @@ int main()
     CHECK (near (t.semis[17], 48.0));
 
     // --- 24-EDO quarts de ton ---
-    t = mm::computeTuning (find ("24-EDO - quarts de ton"), p);
+    t = mm::computeTuning (find ("24-EDO - quarter tones"), p);
     CHECK (near (t.semis[61], 60.5) && near (t.semis[84], 72.0));
 
     // --- Bohlen-Pierce : période 3:1 ---
-    t = mm::computeTuning (find ("Bohlen-Pierce (13 divisions de la tritave 3:1)"), p);
+    t = mm::computeTuning (find ("Bohlen-Pierce (13 steps of the 3:1 tritave)"), p);
     CHECK (near (t.freq[73] / t.freq[60], 3.0, 1e-9));
 
     // --- La = 432 Hz ---
     p.refA = 432.0;
-    t = mm::computeTuning (find ("12-EDO (tempérament égal standard)"), p);
+    t = mm::computeTuning (find ("12-EDO (standard equal temperament)"), p);
     CHECK (near (t.freq[69], 432.0, 1e-9));
     p.refA = 440.0;
 
@@ -180,6 +205,44 @@ int main()
         CHECK (s.size() == 4 && near (s.cents[1], 150.0) && near (s.cents[2], mm::ratioToCents (1.25)) && near (s.period, 1200.0));
         CHECK (s.name == "Ma gamme test");
         CHECK (! mm::parseScala ("desc\n3\n100.0\n", s, err));
+    }
+
+
+    // --- export .tun / .scl+.kbm : les fichiers reproduisent exactement la table ---
+    {
+        struct Case { const char* scale; int root; mm::Unmapped un; double refA; double fine; };
+        const Case cases[] = { { "Rast", 0, mm::Unmapped::Equal12, 440, 0 }, { "Bayati", 2, mm::Unmapped::Mute, 440, 0 },
+                               { "Segâh", 11, mm::Unmapped::Nearest, 442, -8 }, { "43-EDO (Sauveur's merides)", 0, mm::Unmapped::Equal12, 440, 0 },
+                               { "22 shrutis", 7, mm::Unmapped::Equal12, 432, 0 }, { "Bohlen-Pierce (13 steps of the 3:1 tritave)", 9, mm::Unmapped::Equal12, 440, 0 },
+                               { "Malkauns", 4, mm::Unmapped::Mute, 440, 12.5 } };
+        for (auto& cs : cases)
+        {
+            mm::TuningParams q; q.rootPc = cs.root; q.unmapped = cs.un; q.refA = cs.refA; q.rootOffsetCents = cs.fine;
+            const mm::Scale sc = find (cs.scale);
+            auto tt = mm::computeTuning (sc, q);
+
+            // .tun : valeurs exactes
+            const std::string tun = mm::makeTun (tt, cs.scale);
+            const auto pos = tun.find ("[Exact Tuning]");
+            CHECK (pos != std::string::npos && tun.find ("note 127= ", pos) != std::string::npos);
+            const auto p69 = tun.find ("note 69= ", pos);
+            CHECK (near (std::stod (tun.substr (p69 + 9)) , tt.semis[69] * 100.0, 1e-5));
+
+            // .scl + .kbm
+            std::string scl, kbm;
+            mm::makeSclKbm (sc, tt, cs.scale, scl, kbm);
+            const auto f = evalSclKbm (scl, kbm);
+            CHECK (f.size() == 128);
+            int bad = 0;
+            for (int k = 0; k < 128 && f.size() == 128; ++k)
+            {
+                if (tt.muted[(size_t) k]) { if (f[(size_t) k] >= 0) ++bad; continue; }
+                if (! near (f[(size_t) k], tt.freq[(size_t) k], tt.freq[(size_t) k] * 1e-7)) ++bad;
+            }
+            if (bad) std::printf ("export %s : %d touches fausses\n", cs.scale, bad);
+            CHECK (bad == 0);
+        }
+        CHECK (mm::safeFileName ("Rast on C/D: \"x\"") == "Rast on C-D- -x-");
     }
 
     std::printf (failures ? "%d échec(s)\n" : "Tous les tests passent\n", failures);

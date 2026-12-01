@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "core/Export.h"
 
 namespace Colours_
 {
@@ -11,10 +12,9 @@ namespace Colours_
     const juce::Colour dim     { 0xff9a9aa6 };
     const juce::Colour gold    { 0xffe0b354 };
     const juce::Colour teal    { 0xff4fb3a9 };
-    const juce::Colour red     { 0xffd0675b };
 }
 
-// Cercle des degrés de la gamme
+// Scale degrees drawn around a circle
 class ScaleCircle : public juce::Component
 {
 public:
@@ -25,23 +25,41 @@ private:
     int root = 0;
 };
 
-// Mini-clavier montrant l'écart de chaque touche (ou le degré joué)
+// Two-octave keyboard showing each key's deviation (or the degree it plays)
 class KeyStrip : public juce::Component
 {
 public:
+    static constexpr int firstKey = 60, numOctaves = 2;   // C4 .. B5
     void setData (const mm::TuningTable& t) { table = t; repaint(); }
     void paint (juce::Graphics&) override;
 private:
     mm::TuningTable table {};
 };
 
-class MicroMaqamEditor : public juce::AudioProcessorEditor,
-                         private juce::Timer
+// Row of buttons bound to a choice parameter (replaces drop-down menus for 2-4 options)
+class SegmentedChoice : public juce::Component
 {
 public:
-    explicit MicroMaqamEditor (MicroMaqamProcessor&);
-    ~MicroMaqamEditor() override;
+    SegmentedChoice (juce::RangedAudioParameter& param, const juce::StringArray& labels);
+    void resized() override;
+    int getIndex() const { return current; }
+    std::function<void (int)> onChange;
+private:
+    void setIndex (int idx);
+    juce::OwnedArray<juce::TextButton> buttons;
+    juce::ParameterAttachment attachment;
+    int current = 0;
+};
 
+// All controls, laid out at a fixed base size; the editor scales it as a whole.
+class MainPanel : public juce::Component,
+                  private juce::Timer
+{
+public:
+    static constexpr int baseWidth = 1000, baseHeight = 720;
+
+    explicit MainPanel (MicroMaqamProcessor&);
+    ~MainPanel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -49,26 +67,27 @@ private:
     void timerCallback() override;
     void refresh (bool force);
     void importScala();
-    juce::Label& makeLabel (const char* utf8Text);
+    void exportTuning (bool tun);
+    juce::Label& makeLabel (const char* text);
 
     MicroMaqamProcessor& proc;
-    juce::LookAndFeel_V4 lnf;
 
     using ComboAtt  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
-    juce::ComboBox scaleBox, rootBox, mappingBox, unmappedBox, outputBox;
+    juce::ComboBox scaleBox, rootBox;
+    std::unique_ptr<SegmentedChoice> mappingSeg, unmappedSeg, outputSeg;
     juce::Slider fineSlider, refASlider, bendSlider, pbInSlider, chFirstSlider, chLastSlider;
     juce::ToggleButton rpnToggle;
-    juce::TextButton importButton, resendButton;
+    juce::TextButton importButton, resendButton, exportTunButton, exportSclButton;
     juce::OwnedArray<juce::Label> labels;
-    juce::Label scaleTitle, scaleInfo, statusLabel;
+    juce::Label scaleTitle, scaleInfo, statusLabel, keysCaption;
     juce::TextEditor degreeList;
     ScaleCircle circle;
     KeyStrip keys;
 
-    std::unique_ptr<ComboAtt> scaleAtt, rootAtt, mappingAtt, unmappedAtt, outputAtt;
+    std::unique_ptr<ComboAtt> scaleAtt, rootAtt;
     std::unique_ptr<SliderAtt> fineAtt, refAAtt, bendAtt, pbInAtt, chFirstAtt, chLastAtt;
     std::unique_ptr<ButtonAtt> rpnAtt;
 
@@ -76,6 +95,20 @@ private:
     mm::TuningTable lastTable {};
     std::string lastScaleKey;
     juce::String lastStatus;
+};
+
+class MicroMaqamEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit MicroMaqamEditor (MicroMaqamProcessor&);
+    ~MicroMaqamEditor() override;
+    void resized() override;
+
+private:
+    MicroMaqamProcessor& proc;
+    juce::LookAndFeel_V4 lnf;
+    MainPanel panel;
+    bool ready = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MicroMaqamEditor)
 };

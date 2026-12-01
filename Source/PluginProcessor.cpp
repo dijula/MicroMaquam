@@ -22,7 +22,7 @@ namespace
 juce::StringArray MicroMaqamProcessor::noteNames()
 {
     juce::StringArray a;
-    for (auto* n : { "Do", "Do#", "Ré", "Mib", "Mi", "Fa", "Fa#", "Sol", "Lab", "La", "Sib", "Si" })
+    for (auto* n : { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" })
         a.add (juce::String::fromUTF8 (n));
     return a;
 }
@@ -36,7 +36,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MicroMaqamProcessor::createL
 
     StringArray scaleNames;
     for (auto& s : mm::builtinScales()) scaleNames.add (utf8 (s.name));
-    scaleNames.add (String::fromUTF8 ("Personnalisée (fichier .scl)"));
+    scaleNames.add (String::fromUTF8 ("Custom (.scl file)"));
 
     const int rastIndex = [] {
         auto& all = mm::builtinScales();
@@ -49,23 +49,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout MicroMaqamProcessor::createL
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, String::fromUTF8 (name), items, def));
     };
 
-    choice (ParamIDs::scale, "Gamme", scaleNames, rastIndex);
-    choice (ParamIDs::root, "Note fondamentale", noteNames(), 0);
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::rootFine, 1 }, String::fromUTF8 ("Fondamentale fine (cents)"),
+    choice (ParamIDs::scale, "Scale", scaleNames, rastIndex);
+    choice (ParamIDs::root, "Root note", noteNames(), 0);
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::rootFine, 1 }, String::fromUTF8 ("Root fine tune (cents)"),
                                                        NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::refA, 1 }, String::fromUTF8 ("Diapason La (Hz)"),
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::refA, 1 }, String::fromUTF8 ("Reference A4 (Hz)"),
                                                        NormalisableRange<float> (400.0f, 480.0f, 0.1f), 440.0f));
-    choice (ParamIDs::mapping, "Disposition clavier",
-            StringArray { "Auto", String::fromUTF8 ("Clavier 12 notes (ré-accorde chaque touche)"), String::fromUTF8 ("Séquentiel (1 touche = 1 degré)") }, 0);
-    choice (ParamIDs::unmapped, "Touches hors gamme",
-            StringArray { String::fromUTF8 ("Jouer en 12-TET"), "Muettes", String::fromUTF8 ("Degré le plus proche") }, 0);
-    choice (ParamIDs::output, "Méthode de sortie",
-            StringArray { String::fromUTF8 ("Pitch bend multicanal (MPE)"), "MIDI Tuning Standard (SysEx)", "MTS-ESP" }, 0);
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::bendRange, 1 }, String::fromUTF8 ("Plage pitch bend instrument (demi-tons)"), 1, 96, 2));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::pbIn, 1 }, String::fromUTF8 ("Plage molette pitch bend (demi-tons)"), 0, 24, 2));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chFirst, 1 }, String::fromUTF8 ("Premier canal"), 1, 16, 2));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chLast, 1 }, String::fromUTF8 ("Dernier canal"), 1, 16, 16));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::sendRpn, 1 }, String::fromUTF8 ("Envoyer la plage de bend (RPN)"), true));
+    choice (ParamIDs::mapping, "Key mapping",
+            StringArray { "Auto", "12-key (retune each key)", "Sequential (1 key = 1 degree)" }, 0);
+    choice (ParamIDs::unmapped, "Out-of-scale keys",
+            StringArray { "Play 12-TET", "Mute", "Nearest degree" }, 0);
+    choice (ParamIDs::output, "Output method",
+            StringArray { "Multichannel pitch bend (MPE)", "MIDI Tuning Standard (SysEx)", "MTS-ESP" }, 0);
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::bendRange, 1 }, String::fromUTF8 ("Instrument bend range (semitones)"), 1, 96, 2));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::pbIn, 1 }, String::fromUTF8 ("Pitch wheel range (semitones)"), 0, 24, 2));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chFirst, 1 }, String::fromUTF8 ("First channel"), 1, 16, 2));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chLast, 1 }, String::fromUTF8 ("Last channel"), 1, 16, 16));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::sendRpn, 1 }, String::fromUTF8 ("Send bend range (RPN)"), true));
     return layout;
 }
 
@@ -77,7 +77,7 @@ MicroMaqamProcessor::MicroMaqamProcessor()
    #endif
       apvts (*this, nullptr, "MicroMaqam", createLayout())
 {
-    customScale = mm::Scale { "Personnalisée", "Aucun fichier .scl importé (12-EDO)", {}, 1200.0, "Importez un fichier Scala" };
+    customScale = mm::Scale { "Custom", "No .scl file loaded (12-EDO)", {}, 1200.0, "Load a Scala file" };
     for (int i = 0; i < 12; ++i) customScale.cents.push_back (i * 100.0);
     startTimerHz (4);
 }
@@ -136,7 +136,7 @@ bool MicroMaqamProcessor::importScala (const juce::File& file, juce::String& err
         error = utf8 (err);
         return false;
     }
-    if (s.name.empty() || s.name == "Gamme Scala") s.name = file.getFileNameWithoutExtension().toStdString();
+    if (s.name.empty() || s.name == "Scala scale") s.name = file.getFileNameWithoutExtension().toStdString();
     {
         const juce::SpinLock::ScopedLockType sl (customLock);
         customScale = std::move (s);
@@ -266,25 +266,25 @@ juce::String MicroMaqamProcessor::getStatusText() const
     switch (mode)
     {
         case mm::OutputMode::PitchBend:
-            return juce::String::fromUTF8 ("Pitch bend multicanal : canaux ") + juce::String (a) + juce::String::fromUTF8 ("–") + juce::String (b)
-                 + juce::String::fromUTF8 (". Réglez la plage de pitch bend de l'instrument sur ±") + juce::String (range)
-                 + juce::String::fromUTF8 (" demi-tons (ou activez son mode MPE). Polyphonie max : ") + juce::String (b - a + 1)
-                 + juce::String::fromUTF8 (" notes. Notes actives : ") + juce::String (getActiveVoices());
+            return "Multichannel pitch bend: channels " + juce::String (a) + "-" + juce::String (b)
+                 + ". Set the instrument's pitch bend range to +/-" + juce::String (range)
+                 + " semitones (or enable its MPE mode). Max polyphony: " + juce::String (b - a + 1)
+                 + " notes. Active notes: " + juce::String (getActiveVoices());
         case mm::OutputMode::MtsSysex:
-            return juce::String::fromUTF8 ("La table MIDI Tuning Standard est envoyée à chaque changement et au lancement de la lecture. "
-                                           "L'instrument doit accepter le SysEx MTS (Surge XT, Pianoteq, Kontakt scripté, synthés matériels...).");
+            return "The MIDI Tuning Standard table is sent on every change and when playback starts. "
+                   "The instrument must accept MTS SysEx.";
         case mm::OutputMode::MtsEsp:
            #if MICROMAQAM_MTS_ESP
             if (mtsRegistered)
-                return juce::String::fromUTF8 ("MTS-ESP : maître actif, ") + juce::String (MTS_GetNumClients())
-                     + juce::String::fromUTF8 (" instrument(s) client(s) connecté(s). Tous les plugins compatibles MTS-ESP du projet suivent cette gamme.");
+                return "MTS-ESP: master active, " + juce::String (MTS_GetNumClients())
+                     + " client instrument(s) connected. Every MTS-ESP instrument in the session follows this scale.";
             if (! mtsLibraryInstalled())
-                return juce::String::fromUTF8 ("Bibliothèque MTS-ESP introuvable : installez « MTS-ESP Mini » (gratuit, oddsound.com) puis rechargez le plugin.");
+                return "MTS-ESP library not found: install MTS-ESP Mini (free, oddsound.com) and reload the plugin.";
             if (mtsOtherMaster)
-                return juce::String::fromUTF8 ("Un autre maître MTS-ESP est déjà actif dans cette session (une seule instance peut piloter l'accordage).");
-            return juce::String::fromUTF8 ("Connexion à MTS-ESP...");
+                return "Another MTS-ESP master is already active in this session (only one instance can drive the tuning).";
+            return "Connecting to MTS-ESP...";
            #else
-            return juce::String::fromUTF8 ("Cette version a été compilée sans MTS-ESP.");
+            return "This build was compiled without MTS-ESP.";
            #endif
     }
     return {};
@@ -304,6 +304,7 @@ void MicroMaqamProcessor::getStateInformation (juce::MemoryBlock& destData)
         for (double c : customScale.cents) cents.add (juce::String (c, 6));
         custom.setProperty ("cents", cents.joinIntoString (" "), nullptr);
     }
+    state.setProperty ("uiWidth", editorWidth.load(), nullptr);
     state.removeChild (state.getChildWithName ("CustomScale"), nullptr);
     state.appendChild (custom, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
@@ -316,11 +317,12 @@ void MicroMaqamProcessor::setStateInformation (const void* data, int sizeInBytes
     auto state = juce::ValueTree::fromXml (*xml);
     if (! state.hasType (apvts.state.getType())) return;
 
+    editorWidth = (int) state.getProperty ("uiWidth", 0);
     auto custom = state.getChildWithName ("CustomScale");
     if (custom.isValid())
     {
         mm::Scale s;
-        s.category = "Personnalisée";
+        s.category = "Custom";
         s.name = custom.getProperty ("name").toString().toStdString();
         s.period = (double) custom.getProperty ("period", 1200.0);
         juce::StringArray cents;

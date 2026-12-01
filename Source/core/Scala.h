@@ -59,29 +59,29 @@ inline bool parseScala (const std::string& text, Scale& out, std::string& error)
         if (stage == 1)
         {
             if (t.empty()) continue;
-            try { count = std::stoi (t); } catch (...) { error = "Nombre de notes invalide"; return false; }
-            if (count < 1 || count > 512) { error = "Nombre de notes hors limites (1..512)"; return false; }
+            try { count = std::stoi (t); } catch (...) { error = "Invalid note count"; return false; }
+            if (count < 1 || count > 512) { error = "Note count out of range (1..512)"; return false; }
             stage = 2; continue;
         }
         if (t.empty()) continue;
         double c = 0;
-        if (! parseScalaPitch (t, c)) { error = "Hauteur illisible : " + t; return false; }
+        if (! parseScalaPitch (t, c)) { error = "Unreadable pitch: " + t; return false; }
         pitches.push_back (c);
         if ((int) pitches.size() == count) break;
     }
 
-    if (stage < 2 || (int) pitches.size() != count) { error = "Fichier incomplet"; return false; }
+    if (stage < 2 || (int) pitches.size() != count) { error = "Incomplete file"; return false; }
 
     const double period = pitches.back();
-    if (period <= 0) { error = "Période invalide"; return false; }
+    if (period <= 0) { error = "Invalid period"; return false; }
 
     out = Scale {};
-    out.category = "Personnalisée";
-    out.name = description.empty() ? "Gamme Scala" : description;
+    out.category = "Custom";
+    out.name = description.empty() ? "Scala scale" : description;
     out.period = period;
     out.cents.push_back (0.0);
     for (int i = 0; i + 1 < count; ++i) out.cents.push_back (pitches[(size_t) i]);
-    out.info = "Importée d'un fichier .scl (" + std::to_string (count) + " notes)";
+    out.info = "Imported from a .scl file (" + std::to_string (count) + " notes)";
     return true;
 }
 

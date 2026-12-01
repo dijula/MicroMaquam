@@ -1,4 +1,4 @@
-# MicroMaqam : plugin MIDI de gammes microtonales
+# BL MicroMaqam : plugin MIDI de gammes microtonales
 
 MicroMaqam est un **effet MIDI** (VST3 / AU) qu'on insère **avant un instrument**. Il ré-accorde les notes que vous jouez selon une gamme microtonale (maqam arabe, makam turc, dastgah persan, raga indien, division égale de l'octave, intonation juste ou fichier Scala), à partir de la **note fondamentale** que vous choisissez.
 
@@ -23,12 +23,21 @@ Pour les maqamat et makamlar, les intervalles sont des valeurs théoriques de r�
 
 ## Réglages
 
+L'interface est en anglais et se redimensionne avec le coin en bas à droite (de 75 % à 200 %). Le clavier affiche Do4 à Si5 : écart en cents par rapport au 12-TET (mode 12-key) ou numéro de degré (mode Sequential).
+
 - **Gamme** et **note fondamentale** (Do … Si), plus un **ajustement fin** en cents et le **diapason** (La = 400 à 480 Hz).
 - **Disposition du clavier**
-  - *Clavier 12 notes* : chaque touche est ré-accordée. En Rast sur Do, la touche **Mi** joue le Mi demi-bémol et la touche **Si** le Si demi-bémol. C'est la disposition la plus naturelle pour les maqamat et les ragas à 7 notes.
-  - *Séquentiel* : chaque touche joue le degré suivant (pour 24, 43, 53 EDO, les 22 shrutis, Partch 43…). La fondamentale se trouve sur la touche de même nom à l'octave 4 (ex. Do4 = MIDI 60).
+  - *12-key* : chaque touche est ré-accordée. En Rast sur Do, la touche **Mi** joue le Mi demi-bémol et la touche **Si** le Si demi-bémol. C'est la disposition la plus naturelle pour les maqamat et les ragas à 7 notes.
+  - *Sequential* : chaque touche joue le degré suivant (pour 24, 43, 53 EDO, les 22 shrutis, Partch 43…). La fondamentale se trouve sur la touche de même nom à l'octave 4 (ex. Do4 = MIDI 60).
   - *Auto* : 12 notes si la gamme a au plus 12 degrés, sinon séquentiel.
-- **Touches hors gamme** (mode 12 notes) : jouées en 12-TET, muettes, ou ramenées au degré le plus proche.
+- **Out-of-scale keys** (mode 12-key) : *Play 12-TET*, *Mute* ou *Nearest* (degré le plus proche).
+
+## Export de la gamme vers un synthé
+
+- **Export .tun** : fichier AnaMark avec la hauteur exacte des 128 notes (fondamentale, disposition, diapason inclus). Pour Diva, Repro, Omnisphere, Serum... à charger dans le menu d'accordage (microtuning / scale) du synthé.
+- **Export .scl + .kbm** : paire de fichiers Scala (gamme + disposition du clavier), à charger ensemble. Pour Ableton Live 12, Surge XT, Pianoteq...
+
+Le synthé est alors accordé lui-même : les accords marchent sans MPE, et chaque synthé garde son propre accordage. L'accordage est figé : pour changer de gamme ou de fondamentale, il faut réexporter. Les touches « Mute » sont marquées « x » (non jouées) dans le .kbm ; dans le .tun elles restent en 12-TET.
 
 ## Les 3 méthodes de sortie : laquelle choisir ?
 
