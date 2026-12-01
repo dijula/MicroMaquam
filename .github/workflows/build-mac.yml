@@ -1,0 +1,37 @@
+name: build-mac
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trouver le projet
+        run: |
+          SRC=$(dirname "$(find . -name CMakeLists.txt | awk '{ print length, $0 }' | sort -n | head -1 | cut -d' ' -f2-)")
+          echo "Projet dans : $SRC"
+          echo "SRC=$SRC" >> "$GITHUB_ENV"
+
+      - name: Configurer
+        run: cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Compiler
+        run: cmake --build build --config Release --parallel
+
+      - name: Empaqueter
+        run: |
+          mkdir -p dist
+          for T in MicroMaqam MicroMaqamInstrument; do
+            [ -d build/${T}_artefacts ] || continue
+            cp -R build/${T}_artefacts/Release/VST3/*.vst3 dist/
+            cp -R build/${T}_artefacts/Release/AU/*.component dist/
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MicroMaqam-macos
+          path: dist
