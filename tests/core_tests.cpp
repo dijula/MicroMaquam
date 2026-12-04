@@ -154,8 +154,10 @@ int main()
         CHECK (c.msgs[1][0] == 0x92 && c.msgs[3][0] == 0x93);
         c.msgs.clear();
         r.process (on4, 3, c);
-        CHECK (c.msgs[0] == (std::vector<uint8_t> { 0x81, 64, 0 })); // note-off de la note volée
-        CHECK (c.msgs.back() == (std::vector<uint8_t> { 0x91, 71, 90 })); // 70.5 -> 71 avec bend -0.5
+        // vol : bend, note-on de la nouvelle note, PUIS note-off de l'ancienne (legato sans redéclenchement)
+        CHECK (c.msgs.size() == 3);
+        CHECK (c.msgs[1] == (std::vector<uint8_t> { 0x91, 71, 90 })); // 70.5 -> 71 avec bend -0.5
+        CHECK (c.msgs[2] == (std::vector<uint8_t> { 0x81, 64, 0 }));  // note-off de la note volée
         c.msgs.clear();
 
         const uint8_t off1[3] = { 0x80, 64, 0 };     // déjà volée : rien
@@ -243,6 +245,115 @@ int main()
             CHECK (bad == 0);
         }
         CHECK (mm::safeFileName ("Rast on C/D: \"x\"") == "Rast on C-D- -x-");
+    }
+
+
+    // --- ornements ---
+    {
+        struct Sim
+        {
+            mm::Retuner r; Capture c; int range = 12;
+            double t = 0; // secondes
+            std::vector<std::pair<double, std::vector<uint8_t>>> log;
+            void setup (const mm::Scale& sc, int root, mm::OrnamentSettings o, int first = 1, int last = 1)
+            {
+                mm::TuningParams p; p.rootPc = root;
+                auto tt = mm::computeTuning (sc, p);
+                r.setTuning (tt); r.setBendRange (range); r.setChannels (first, last); r.setSampleRate (48000);
+                r.setOrnaments (o, mm::ornamentKeyFlags (sc, tt, o.style));
+                r.prepareBlock (c); c.msgs.clear();
+            }
+            void send (std::vector<uint8_t> m) { r.process (m.data(), (int) m.size(), c); flush(); }
+            void run (double seconds) { int n = (int) (seconds * 48000 / 64); for (int i = 0; i < n; ++i) { r.tick (64, c); t += 64.0 / 48000; flush(); } }
+            void flush() { for (auto& m : c.msgs) log.push_back ({ t, m }); c.msgs.clear(); }
+            // hauteur jouée sur un canal à l'instant donné (dernier bend + note active)
+            double pitchAt (int ch, double when, int note) const
+            {
+                int v = 8192;
+                for (auto& e : log) if (e.first <= when + 1e-9 && e.second[0] == (0xE0 | ch)) v = e.second[1] | (e.second[2] << 7);
+                return note + (v - 8192) / 8192.0 * range;
+            }
+            int bendsAfter (double when) const { int n = 0; for (auto& e : log) if (e.first > when && (e.second[0] & 0xF0) == 0xE0) ++n; return n; }
+        };
+
+        mm::OrnamentSettings o; o.enabled = true; o.autoAmount = 1.0; o.expressive = 0; o.style = mm::OrnStyle::Indian;
+
+        // 1) désactivé : aucun message pendant le maintien
+        { Sim s; auto off = o; off.enabled = false; s.setup (find ("Bilaval"), 0, off);
+          s.send ({ 0x90, 60, 100 }); s.run (1.0); CHECK (s.bendsAfter (0.0) == 0); }
+
+        // 2) kan : la note commence sur le degré supérieur (Re = 9/8) puis retombe sur Sa
+        { Sim s; auto m = o; m.gamak = false; s.setup (find ("Bilaval"), 0, m);
+          s.send ({ 0x90, 60, 100 });
+          CHECK (near (s.pitchAt (0, 0.0, 60), 60 + mm::ratioToCents (9.0 / 8) / 100, 0.002));
+          s.run (0.3);
+          CHECK (near (s.pitchAt (0, 0.3, 60), 60.0, 0.002)); }
+
+        // 3) meend (legato, mono canal 1) : Ga part de la hauteur de Sa et glisse ; note-on avant note-off
+        { Sim s; auto m = o; m.kan = false; m.gamak = false; m.glideMs = 200; s.setup (find ("Bilaval"), 0, m);
+          s.send ({ 0x90, 60, 100 }); s.run (0.2);
+          const size_t before = s.log.size();
+          s.send ({ 0x90, 64, 100 });
+          const double ga = 60 + mm::ratioToCents (5.0 / 4) / 100;   // 63.86, joué sur la note MIDI 64
+          CHECK (s.log[before + 1].second == (std::vector<uint8_t> { 0x90, 64, 100 }));
+          CHECK (s.log[before + 2].second == (std::vector<uint8_t> { 0x80, 60, 0 }));
+          CHECK (near (s.pitchAt (0, 0.2, 64), 60.0, 0.01));
+          s.run (0.1);  const double mid = s.pitchAt (0, 0.3, 64);
+          CHECK (mid > 60.5 && mid < ga - 0.5);
+          s.run (0.2);  CHECK (near (s.pitchAt (0, 0.5, 64), ga, 0.002)); }
+
+        // 4) accord (MPE, canaux 2-16) : ni meend ni kan sur les notes frappées ensemble
+        { Sim s; auto m = o; m.kan = false; s.setup (find ("Bilaval"), 0, m, 2, 16);
+          s.send ({ 0x90, 60, 100 }); s.send ({ 0x90, 64, 100 }); s.send ({ 0x90, 67, 100 });
+          CHECK (near (s.pitchAt (2, 0.0, 64), 60 + mm::ratioToCents (5.0 / 4) / 100, 0.002));
+          CHECK (near (s.pitchAt (3, 0.0, 67), 60 + mm::ratioToCents (3.0 / 2) / 100, 0.002)); }
+
+        // 5) andolan sur le komal re de Bhairav : oscillation lente, surtout en dessous
+        { Sim s; auto m = o; m.kan = false; m.gamak = false; s.setup (find ("Bhairav"), 0, m);
+          s.send ({ 0x90, 61, 100 });
+          const double re = 60 + mm::ratioToCents (16.0 / 15) / 100;
+          double lo = 1e9, hi = -1e9;
+          for (int i = 1; i <= 300; ++i) { s.run (0.01); const double p = s.pitchAt (0, s.t, 61); lo = std::min (lo, p); hi = std::max (hi, p); }
+          CHECK (lo < re - 0.2 && hi < re + 0.04 && hi > re - 0.05);
+          // pas d'andolan sur Pa (degré non concerné)
+          Sim s2; s2.setup (find ("Bhairav"), 0, m); s2.send ({ 0x90, 67, 100 }); s2.run (2.0); CHECK (s2.bendsAfter (0.0) == 0); }
+
+        // 6) contrôle expressif : rien au repos, andolan + gamak quand la molette est poussée
+        { Sim s; auto m = o; m.autoAmount = 0.0; m.expressive = 1; s.setup (find ("Bhairav"), 0, m);
+          s.send ({ 0x90, 61, 100 }); s.run (1.0);
+          CHECK (s.bendsAfter (0.0) == 0);                       // pas de kan, pas d'andolan
+          s.send ({ 0xB0, 1, 127 });
+          const double t0 = s.t;
+          double hi = -1e9;
+          for (int i = 0; i < 100; ++i) { s.run (0.01); hi = std::max (hi, s.pitchAt (0, s.t, 61)); }
+          const double re = 60 + mm::ratioToCents (16.0 / 15) / 100;
+          CHECK (s.bendsAfter (t0) > 20);
+          CHECK (hi > re + 0.5); }                               // le gamak monte vers le degré supérieur
+
+        // 7) style arabe : vibrato sur Mi demi-bémol (Rast), rien sur Do
+        { Sim s; auto m = o; m.kan = false; m.gamak = false; m.style = mm::OrnStyle::Arabic; s.setup (find ("Rast"), 0, m);
+          s.send ({ 0x90, 64, 100 });
+          double lo = 1e9, hi = -1e9;
+          for (int i = 0; i < 150; ++i) { s.run (0.01); const double p = s.pitchAt (0, s.t, 64); lo = std::min (lo, p); hi = std::max (hi, p); }
+          CHECK (hi > 63.5 + 0.09 && lo < 63.5 - 0.09 && hi < 63.5 + 0.13);
+          Sim s2; s2.setup (find ("Rast"), 0, m); s2.send ({ 0x90, 60, 100 }); s2.run (1.5); CHECK (s2.bendsAfter (0.0) == 0); }
+
+        // 8) détection du style
+        CHECK (mm::styleForScale (find ("Bhairav")) == mm::OrnStyle::Indian);
+        CHECK (mm::styleForScale (find ("Hüzzam")) == mm::OrnStyle::Turkish);
+        CHECK (mm::styleForScale (find ("Shur")) == mm::OrnStyle::Persian);
+        CHECK (mm::styleForScale (find ("Rast")) == mm::OrnStyle::Arabic);
+    }
+
+
+    // --- makeScl : aller-retour avec le lecteur Scala ---
+    {
+        mm::Scale u { "Custom", "Ma gamme", { 0.0, 140.5, 350.0, 498.0, 702.0, 860.25, 1050.0 }, 1200.0, "" };
+        mm::Scale back; std::string err;
+        CHECK (mm::parseScala (mm::makeScl (u), back, err));
+        CHECK (back.name == "Ma gamme" && back.size() == 7 && near (back.cents[5], 860.25) && near (back.period, 1200.0));
+        mm::Scale bp = find ("Bohlen-Pierce (13 steps of the 3:1 tritave)");
+        CHECK (mm::parseScala (mm::makeScl (bp), back, err) && back.size() == 13 && near (back.period, bp.period, 1e-5));
     }
 
     std::printf (failures ? "%d échec(s)\n" : "Tous les tests passent\n", failures);

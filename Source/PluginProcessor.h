@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "core/Retuner.h"
 #include "core/Scala.h"
+#include "core/Ornaments.h"
 
 #ifndef MICROMAQAM_INSTRUMENT
  #define MICROMAQAM_INSTRUMENT 0
@@ -22,6 +23,15 @@ namespace ParamIDs
     inline constexpr auto chFirst   = "chFirst";
     inline constexpr auto chLast    = "chLast";
     inline constexpr auto sendRpn   = "sendRpn";
+    inline constexpr auto ornOn      = "ornOn";
+    inline constexpr auto ornMeend   = "ornMeend";
+    inline constexpr auto ornKan     = "ornKan";
+    inline constexpr auto ornAndolan = "ornAndolan";
+    inline constexpr auto ornGamak   = "ornGamak";
+    inline constexpr auto ornStyle   = "ornStyle";
+    inline constexpr auto ornAuto    = "ornAuto";
+    inline constexpr auto ornCtrl    = "ornCtrl";
+    inline constexpr auto ornGlide   = "ornGlide";
 }
 
 class MicroMaqamProcessor : public juce::AudioProcessor,
@@ -77,6 +87,9 @@ public:
     mm::TuningParams getTuningParams() const;
     mm::TuningTable computeCurrentTuning() const;        // thread message
     bool importScala (const juce::File& file, juce::String& error);
+    void setCustomScale (const mm::Scale& s, bool select);       // user scale editor
+    static juce::File userLibraryDir();                          // shared library of user scales
+    mm::OrnamentSettings getOrnamentSettings (const mm::Scale& sc) const;
     juce::String getCustomScaleName() const;
     void resendTuning() { resendRequested = true; }
     juce::String getStatusText() const;
@@ -99,11 +112,15 @@ private:
     mm::Scale customScale;
     std::atomic<int> customVersion { 0 };
     mm::Scale audioCustomScale;
+    std::array<uint8_t, 128> ornFlags {};
+    mm::TuningTable lastFlagsTable {};
+    int lastFlagsStyle = -1, lastFlagsScale = -2, lastFlagsVersion = -1;
     int audioCustomVersion = -1;
 
     std::atomic<bool> resendRequested { false };
     std::atomic<int> activeVoices { 0 };
     bool wasPlaying = false;
+    int preparedBlockSize = 512;
 
     // MTS-ESP
     bool mtsRegistered = false;

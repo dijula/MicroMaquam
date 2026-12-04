@@ -86,6 +86,21 @@ inline void makeSclKbm (const Scale& sc, const TuningTable& t, const std::string
     kbm += "! Mapping:\n" + mapping;
 }
 
+// Plain Scala file for a scale (user library): degrees after the root, then the period.
+inline std::string makeScl (const Scale& sc)
+{
+    std::string s;
+    s += "! " + sc.name + ".scl\n";
+    s += "! BL MicroMaqam user scale\n";
+    s += "!\n";
+    s += sc.name + "\n";
+    s += " " + std::to_string (sc.size()) + "\n";
+    s += "!\n";
+    for (int i = 1; i < sc.size(); ++i) s += " " + fmt ("%.6f", sc.cents[(size_t) i]) + "\n";
+    s += " " + fmt ("%.6f", sc.period) + "\n";
+    return s;
+}
+
 inline std::string safeFileName (std::string s)
 {
     for (auto& c : s)

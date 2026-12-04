@@ -36,7 +36,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MicroMaqamProcessor::createL
 
     StringArray scaleNames;
     for (auto& s : mm::builtinScales()) scaleNames.add (utf8 (s.name));
-    scaleNames.add (String::fromUTF8 ("Custom (.scl file)"));
+    scaleNames.add (String::fromUTF8 ("Custom / user scale"));
 
     const int rastIndex = [] {
         auto& all = mm::builtinScales();
@@ -66,6 +66,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout MicroMaqamProcessor::createL
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chFirst, 1 }, String::fromUTF8 ("First channel"), 1, 16, 2));
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::chLast, 1 }, String::fromUTF8 ("Last channel"), 1, 16, 16));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::sendRpn, 1 }, String::fromUTF8 ("Send bend range (RPN)"), true));
+
+    // ornaments (Pitch bend output only)
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::ornOn, 1 }, "Ornaments on", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::ornMeend, 1 }, "Meend (glide)", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::ornKan, 1 }, "Kan (grace note)", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::ornAndolan, 1 }, "Andolan / vibrato", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::ornGamak, 1 }, "Gamak", true));
+    choice (ParamIDs::ornStyle, "Ornament style", StringArray { "Auto", "Indian", "Arabic", "Turkish", "Persian" }, 0);
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::ornAuto, 1 }, "Ornament auto amount (%)",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 40.0f));
+    choice (ParamIDs::ornCtrl, "Ornament expressive control", StringArray { "Off", "Mod wheel", "Breath", "Both" }, 3);
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::ornGlide, 1 }, "Meend time (ms)",
+                                                       NormalisableRange<float> (20.0f, 800.0f, 1.0f, 0.5f), 180.0f));
     return layout;
 }
 
@@ -90,9 +103,11 @@ MicroMaqamProcessor::~MicroMaqamProcessor()
    #endif
 }
 
-void MicroMaqamProcessor::prepareToPlay (double, int)
+void MicroMaqamProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    preparedBlockSize = juce::jmax (1, samplesPerBlock);
     outBuffer.ensureSize (16384);
+    retuner.setSampleRate (sampleRate);
     retuner.reset();
     retuner.requestSysexResend();
 }
@@ -147,6 +162,47 @@ bool MicroMaqamProcessor::importScala (const juce::File& file, juce::String& err
     return true;
 }
 
+void MicroMaqamProcessor::setCustomScale (const mm::Scale& s, bool select)
+{
+    {
+        const juce::SpinLock::ScopedLockType sl (customLock);
+        customScale = s;
+        customScale.category = "Custom";
+    }
+    ++customVersion;
+    if (select)
+        if (auto* p = apvts.getParameter (ParamIDs::scale))
+            if ((int) apvts.getRawParameterValue (ParamIDs::scale)->load() != customScaleIndex())
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) customScaleIndex()));
+}
+
+juce::File MicroMaqamProcessor::userLibraryDir()
+{
+   #if JUCE_MAC
+    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support");
+   #else
+    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #endif
+    return base.getChildFile ("BL MicroMaqam").getChildFile ("User Scales");
+}
+
+mm::OrnamentSettings MicroMaqamProcessor::getOrnamentSettings (const mm::Scale& sc) const
+{
+    auto get = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+    mm::OrnamentSettings o;
+    o.enabled    = get (ParamIDs::ornOn) > 0.5f;
+    o.meend      = get (ParamIDs::ornMeend) > 0.5f;
+    o.kan        = get (ParamIDs::ornKan) > 0.5f;
+    o.andolan    = get (ParamIDs::ornAndolan) > 0.5f;
+    o.gamak      = get (ParamIDs::ornGamak) > 0.5f;
+    o.autoAmount = get (ParamIDs::ornAuto) / 100.0;
+    o.expressive = (int) get (ParamIDs::ornCtrl);
+    o.glideMs    = get (ParamIDs::ornGlide);
+    const int st = (int) get (ParamIDs::ornStyle);
+    o.style = st == 0 ? mm::styleForScale (sc) : (mm::OrnStyle) (st - 1);
+    return o;
+}
+
 void MicroMaqamProcessor::processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m)  { processAny (b, m); }
 void MicroMaqamProcessor::processBlock (juce::AudioBuffer<double>& b, juce::MidiBuffer& m) { processAny (b, m); }
 
@@ -171,7 +227,16 @@ void MicroMaqamProcessor::processAny (juce::AudioBuffer<Sample>& audio, juce::Mi
         scale = audioCustomScale.cents.empty() ? &mm::builtinScales()[0] : &audioCustomScale;
     }
 
-    retuner.setTuning (mm::computeTuning (*scale, getTuningParams()));
+    const auto table = mm::computeTuning (*scale, getTuningParams());
+    retuner.setTuning (table);
+
+    const auto orn = getOrnamentSettings (*scale);
+    if ((int) orn.style != lastFlagsStyle || idx != lastFlagsScale || customVersion.load() != lastFlagsVersion || table != lastFlagsTable)
+    {
+        ornFlags = mm::ornamentKeyFlags (*scale, table, orn.style);   // rare: only when the scale or style changes
+        lastFlagsStyle = (int) orn.style; lastFlagsScale = idx; lastFlagsVersion = customVersion.load(); lastFlagsTable = table;
+    }
+    retuner.setOrnaments (orn, ornFlags);
     retuner.setMode ((mm::OutputMode) (int) apvts.getRawParameterValue (ParamIDs::output)->load());
     retuner.setBendRange ((int) apvts.getRawParameterValue (ParamIDs::bendRange)->load());
     retuner.setInputBendRange ((int) apvts.getRawParameterValue (ParamIDs::pbIn)->load());
@@ -192,9 +257,25 @@ void MicroMaqamProcessor::processAny (juce::AudioBuffer<Sample>& audio, juce::Mi
     BufferSink sink (outBuffer);
     retuner.prepareBlock (sink);
 
-    for (const auto meta : midi)
+    // MIDI events and ornament updates, in 64-sample slices
+    const int numSamples = audio.getNumSamples() > 0 ? audio.getNumSamples() : preparedBlockSize;
+    auto it = midi.cbegin();
+    for (int start = 0; start < numSamples; start += 64)
     {
-        sink.pos = meta.samplePosition;
+        const int end = juce::jmin (numSamples, start + 64);
+        for (; it != midi.cend() && (*it).samplePosition < end; ++it)
+        {
+            const auto meta = *it;
+            sink.pos = juce::jmax (start, meta.samplePosition);
+            retuner.process (meta.data, meta.numBytes, sink);
+        }
+        sink.pos = end - 1;
+        retuner.tick (end - start, sink);
+    }
+    for (; it != midi.cend(); ++it)   // events past the end of the buffer (should not happen)
+    {
+        const auto meta = *it;
+        sink.pos = numSamples - 1;
         retuner.process (meta.data, meta.numBytes, sink);
     }
 

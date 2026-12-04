@@ -30,13 +30,14 @@ class KeyStrip : public juce::Component
 {
 public:
     static constexpr int firstKey = 60, numOctaves = 2;   // C4 .. B5
-    void setData (const mm::TuningTable& t) { table = t; repaint(); }
+    void setData (const mm::TuningTable& t, const std::array<uint8_t, 128>& orn) { table = t; ornFlags = orn; repaint(); }
     void paint (juce::Graphics&) override;
 private:
     mm::TuningTable table {};
+    std::array<uint8_t, 128> ornFlags {};
 };
 
-// Row of buttons bound to a choice parameter (replaces drop-down menus for 2-4 options)
+// Row of buttons bound to a choice parameter (replaces drop-down menus for 2-5 options)
 class SegmentedChoice : public juce::Component
 {
 public:
@@ -51,9 +52,38 @@ private:
     int current = 0;
 };
 
+// Editable list of scale degrees in cents (user scale page)
+class DegreeEditor : public juce::Component
+{
+public:
+    static constexpr int rowHeight = 28;
+    void setScale (const mm::Scale& s, int rootPc);
+    const std::vector<double>& getCents() const { return cents; }
+    double getPeriod() const { return period; }
+    void setRoot (int rootPc) { root = rootPc; updateNotes(); }
+    void addDegree();
+    void removeLastDegree();
+    void resized() override;
+    std::function<void()> onChange;
+private:
+    struct Row
+    {
+        std::unique_ptr<juce::Label> index, note;
+        std::unique_ptr<juce::Slider> slider;
+    };
+    void rebuild();
+    void updateNotes();
+    void configureSlider (juce::Slider&, double max);
+    std::vector<double> cents { 0.0 };
+    double period = 1200.0;
+    int root = 0;
+    std::vector<Row> rows;      // rows[0] = root (fixed), then one per degree, then the period
+};
+
 // All controls, laid out at a fixed base size; the editor scales it as a whole.
 class MainPanel : public juce::Component,
-                  private juce::Timer
+                  private juce::Timer,
+                  private juce::ListBoxModel
 {
 public:
     static constexpr int baseWidth = 1000, baseHeight = 720;
@@ -68,7 +98,19 @@ private:
     void refresh (bool force);
     void importScala();
     void exportTuning (bool tun);
-    juce::Label& makeLabel (const char* text);
+    void setPage (int page);
+    juce::Label& labelFor (juce::Component& c, const char* text);
+
+    // user scale page
+    void loadUserEditorFromProcessor();
+    void pushUserScale();
+    void refreshLibrary();
+    void saveToLibrary();
+    void loadFromLibrary (int row);
+    void deleteFromLibrary (int row);
+    int getNumRows() override { return libraryFiles.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { loadFromLibrary (row); }
 
     MicroMaqamProcessor& proc;
 
@@ -76,25 +118,52 @@ private:
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
+    // page selector
+    juce::TextButton pageButtons[3];
+    int page = 0;
+    std::vector<juce::Component*> pageComps[3];
+    std::vector<std::pair<juce::Component*, juce::Label*>> labelMap;
+    juce::OwnedArray<juce::Label> labels;
+
+    // --- Tuning page ---
     juce::ComboBox scaleBox, rootBox;
     std::unique_ptr<SegmentedChoice> mappingSeg, unmappedSeg, outputSeg;
     juce::Slider fineSlider, refASlider, bendSlider, pbInSlider, chFirstSlider, chLastSlider;
     juce::ToggleButton rpnToggle;
     juce::TextButton importButton, resendButton, exportTunButton, exportSclButton;
-    juce::OwnedArray<juce::Label> labels;
+
+    // --- Ornaments page ---
+    juce::TextButton ornOnButton, meendButton, kanButton, andolanButton, gamakButton;
+    std::unique_ptr<SegmentedChoice> styleSeg, ctrlSeg;
+    juce::Slider ornAutoSlider, glideSlider;
+    juce::Label ornInfo;
+
+    // --- User scale page ---
+    juce::TextEditor nameEditor;
+    juce::TextButton fromCurrentButton, from12Button, addDegreeButton, removeDegreeButton;
+    juce::TextButton saveLibButton, loadLibButton, deleteLibButton;
+    juce::Viewport degreeViewport;
+    DegreeEditor degreeEditor;
+    juce::ListBox libraryList { "library", this };
+    juce::Array<juce::File> libraryFiles;
+    juce::Label userHint;
+    mm::Scale userScale;
+
+    // --- right side (always visible) ---
     juce::Label scaleTitle, scaleInfo, statusLabel, keysCaption;
     juce::TextEditor degreeList;
     ScaleCircle circle;
     KeyStrip keys;
 
     std::unique_ptr<ComboAtt> scaleAtt, rootAtt;
-    std::unique_ptr<SliderAtt> fineAtt, refAAtt, bendAtt, pbInAtt, chFirstAtt, chLastAtt;
-    std::unique_ptr<ButtonAtt> rpnAtt;
+    std::unique_ptr<SliderAtt> fineAtt, refAAtt, bendAtt, pbInAtt, chFirstAtt, chLastAtt, ornAutoAtt, glideAtt;
+    std::unique_ptr<ButtonAtt> rpnAtt, ornOnAtt, meendAtt, kanAtt, andolanAtt, gamakAtt;
 
     std::unique_ptr<juce::FileChooser> chooser;
     mm::TuningTable lastTable {};
+    std::array<uint8_t, 128> lastOrn {};
     std::string lastScaleKey;
-    juce::String lastStatus;
+    juce::String lastStatus, lastOrnInfo;
 };
 
 class MicroMaqamEditor : public juce::AudioProcessorEditor

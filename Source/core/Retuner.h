@@ -11,6 +11,7 @@
 #pragma once
 
 #include "Tuning.h"
+#include "Ornaments.h"
 #include <cstdint>
 #include <cstring>
 
@@ -35,7 +36,12 @@ public:
         for (auto& v : voices) v = Voice {};
         for (auto& ch : noteMap) for (auto& n : ch) n = kNone;
         for (auto& o : chanOffset) o = 0.0;
+        for (auto& o : ornState) o = OrnVoice {};
+        for (auto& o : ornOffset) o = 0.0;
         clock = 1;
+        sampleClock = 0;
+        lastNoteOnTime = lastNoteOffTime = -1.0e9;
+        lastTargetSemis = -1.0;
         userBendSemis = 0.0;
         setupPending = true;
     }
@@ -56,6 +62,40 @@ public:
     }
     void setSendRpn (bool b) { if (b != sendRpn) { sendRpn = b; setupPending = true; } }
     void requestSysexResend() { sysexSentVersion = -1; }
+    void setSampleRate (double sr) { sampleRate = sr > 1000.0 ? sr : 48000.0; }
+    void setOrnaments (const OrnamentSettings& s, const std::array<uint8_t, 128>& keyFlags)
+    {
+        orn = s;
+        ornFlags = keyFlags;
+    }
+    bool ornamentsActive() const { return orn.enabled && mode == OutputMode::PitchBend; }
+
+    // Advances time by numSamples and updates the ornaments of the notes that are held.
+    // Call it regularly within a block (e.g. every 64 samples), after the MIDI events of that slice.
+    void tick (int numSamples, MidiSink& out)
+    {
+        sampleClock += (uint64_t) numSamples;
+        if (! ornamentsActive()) return;
+
+        const double dt = numSamples / sampleRate;
+        const int minGap = (int) (sampleRate * 0.003);           // at most one bend every 3 ms per channel
+        for (int ch = chFirst - 1; ch <= chLast - 1; ++ch)
+        {
+            if (! voices[ch].active) continue;
+            OrnVoice& o = ornState[ch];
+            o.t += dt;
+            o.sinceSend += numSamples;
+            const double off = ornamentOffset (o);
+            const bool settled = off == 0.0 && o.sent != 0.0;   // make sure we land exactly on pitch
+            if ((std::abs (off - o.sent) > 0.003 && o.sinceSend >= minGap) || settled)
+            {
+                ornOffset[ch] = off;
+                o.sent = off;
+                o.sinceSend = 0;
+                sendBend (ch, out);
+            }
+        }
+    }
 
     OutputMode getMode() const { return mode; }
     int getBendRange() const { return bendRange; }
@@ -120,6 +160,8 @@ public:
             case 0xB0:
             {
                 if (size >= 3 && (d[1] == 120 || d[1] == 123)) { allNotesOff (out); return; }
+                if (size >= 3 && d[1] == 1) modWheel = d[2] / 127.0;   // expressive control of the ornaments
+                if (size >= 3 && d[1] == 2) breath   = d[2] / 127.0;
                 broadcast (d, size, out);
                 return;
             }
@@ -205,7 +247,7 @@ private:
 
     void sendBend (int ch, MidiSink& out)
     {
-        const int v = bendValue (chanOffset[ch] + userBendSemis, bendRange);
+        const int v = bendValue (chanOffset[ch] + userBendSemis + ornOffset[ch], bendRange);
         uint8_t m[3] = { (uint8_t) (0xE0 | ch), (uint8_t) (v & 0x7F), (uint8_t) ((v >> 7) & 0x7F) };
         out.send (m, 3);
     }
@@ -231,6 +273,7 @@ private:
                                          { s, 101, 127 }, { s, 100, 127 } };
             for (auto& m : msgs) out.send (m, 3);
             chanOffset[ch] = 0.0;
+            ornOffset[ch] = 0.0;
             sendBend (ch, out);
         }
     }
@@ -242,21 +285,24 @@ private:
         n = buildMtsSysex (table, 64, buf);     out.send (buf, n);
     }
 
-    int pickChannel (MidiSink& out)
+    // Returns the channel for a new note. If every channel is busy, the oldest note is stolen:
+    // its note-off is sent by the caller AFTER the new note-on, so a mono/legato synth does not retrigger.
+    int pickChannel (bool& stolen, uint8_t& stolenNote)
     {
+        stolen = false;
         int best = -1; uint64_t bestStamp = UINT64_MAX;
-        // 1) canal libre relâché depuis le plus longtemps (préserve les queues de release)
+        // 1) free channel released the longest ago (keeps release tails in tune)
         for (int ch = chFirst - 1; ch <= chLast - 1; ++ch)
             if (! voices[ch].active && voices[ch].stamp < bestStamp) { best = ch; bestStamp = voices[ch].stamp; }
         if (best >= 0) return best;
-        // 2) sinon on vole la note la plus ancienne
+        // 2) otherwise steal the oldest note
         for (int ch = chFirst - 1; ch <= chLast - 1; ++ch)
             if (voices[ch].stamp < bestStamp) { best = ch; bestStamp = voices[ch].stamp; }
         Voice& v = voices[best];
-        uint8_t off[3] = { (uint8_t) (0x80 | best), v.outNote, 0 };
-        out.send (off, 3);
         noteMap[v.inCh][v.inNote] = kNone;
         v.active = false;
+        stolen = true;
+        stolenNote = v.outNote;
         return best;
     }
 
@@ -283,15 +329,132 @@ private:
         if (offset >  bendRange) offset =  bendRange;
         if (offset < -bendRange) offset = -bendRange;
 
-        const int ch = pickChannel (out);
+        const int heldBefore = activeVoices();
+        bool stolen = false; uint8_t stolenNote = 0;
+        const int ch = pickChannel (stolen, stolenNote);
         Voice& v = voices[ch];
         v.active = true; v.inCh = (uint8_t) inCh; v.inNote = note; v.outNote = (uint8_t) outNote; v.stamp = clock++;
         noteMap[inCh][note] = (uint8_t) ch;
 
         chanOffset[ch] = offset;
+        startOrnament (ch, note, target, heldBefore);
         sendBend (ch, out);
         uint8_t m[3] = { (uint8_t) (0x90 | ch), (uint8_t) outNote, vel };
         out.send (m, 3);
+        if (stolen && stolenNote != (uint8_t) outNote)
+        {
+            uint8_t off[3] = { (uint8_t) (0x80 | ch), stolenNote, 0 };
+            out.send (off, 3);
+        }
+    }
+
+    // ---------------- ornaments ----------------
+    struct OrnVoice
+    {
+        double t = 0.0;           // seconds since note-on
+        double glideFrom = 0.0;   // meend: starting offset (semitones), decays to 0
+        double glideDur = 0.0;
+        double kanOffset = 0.0;   // kan: grace-note offset (semitones)
+        double kanDur = 0.0;
+        double upper = 1.0;       // distance to the next scale degree above (semitones)
+        uint8_t flags = 0;        // kOrnAndolan / kOrnVibrato
+        double sent = 0.0;        // last ornament offset sent
+        int sinceSend = 0;
+    };
+
+    double amount() const
+    {
+        double e = 0.0;
+        switch (orn.expressive)
+        {
+            case 1: e = modWheel; break;
+            case 2: e = breath; break;
+            case 3: e = modWheel > breath ? modWheel : breath; break;
+            default: break;
+        }
+        const double a = orn.autoAmount + e * (1.0 - orn.autoAmount);
+        return a < 0.0 ? 0.0 : (a > 1.0 ? 1.0 : a);
+    }
+
+    double upperNeighbour (int key) const
+    {
+        const double here = table.semis[(size_t) key];
+        for (int k = key + 1; k < 128 && k <= key + 14; ++k)
+            if (! table.muted[(size_t) k] && table.degree[(size_t) k] >= 0 && table.semis[(size_t) k] > here + 0.05)
+                return table.semis[(size_t) k] - here;
+        return 1.0;
+    }
+
+    void startOrnament (int ch, int key, double target, int heldBefore)
+    {
+        OrnVoice o;
+        ornOffset[ch] = 0.0;
+        const double now = (double) sampleClock / sampleRate;
+        const double sinceOn  = now - lastNoteOnTime;
+        const double sinceOff = now - lastNoteOffTime;
+        const double prev = lastTargetSemis;
+        lastNoteOnTime = now;
+        lastTargetSemis = target;
+        if (! ornamentsActive()) { ornState[ch] = o; return; }
+
+        const StyleParams sp = styleParams (orn.style);
+        const double a = amount();
+        o.flags = ornFlags[(size_t) key];
+        o.upper = upperNeighbour (key);
+
+        const bool chord = sinceOn < 0.04;                                    // notes struck together
+        const bool legato = prev >= 0.0 && ! chord
+                            && (heldBefore == 1 || (heldBefore == 0 && sinceOff < 0.06));
+        if (orn.meend && legato && std::abs (prev - target) > 0.01)
+        {
+            o.glideFrom = prev - target;                                      // start on the previous pitch
+            o.glideDur = orn.glideMs / 1000.0;
+        }
+        else if (orn.kan && ! chord && a >= 0.15)
+        {
+            o.kanOffset = o.upper;                                            // touch the degree above first
+            o.kanDur = sp.kanMs / 1000.0 * (0.6 + 0.4 * a);
+        }
+        ornState[ch] = o;
+        ornOffset[ch] = ornamentOffset (ornState[ch]);
+        ornState[ch].sent = ornOffset[ch];
+    }
+
+    double ornamentOffset (const OrnVoice& o) const
+    {
+        const StyleParams sp = styleParams (orn.style);
+        double off = 0.0;
+        const double t = o.t;
+        constexpr double twoPi = 6.283185307179586;
+
+        if (o.glideDur > 0.0 && t < o.glideDur)                              // meend: smooth S-curve
+        {
+            const double x = t / o.glideDur;
+            off += o.glideFrom * (1.0 - x * x * (3.0 - 2.0 * x));
+        }
+        if (o.kanDur > 0.0 && t < o.kanDur + 0.015)                          // kan: grace note, 15 ms slide down
+        {
+            const double r = t <= o.kanDur ? 1.0 : 1.0 - (t - o.kanDur) / 0.015;
+            off += o.kanOffset * r;
+        }
+
+        const double a = amount();
+        const double start = sp.oscDelayMs / 1000.0;
+        if (t > start && a > 0.0)
+        {
+            const double tt = t - start;
+            const double fade = tt < 0.3 ? tt / 0.3 : 1.0;
+            if (orn.andolan && (o.flags & kOrnAndolan))                       // andolan: slow swing, mostly below the note
+                off += sp.oscDepth * a * fade * (0.5 * std::sin (twoPi * sp.oscRateHz * tt) - 0.4);
+            if (o.flags & kOrnVibrato)                                        // vibrato on microtonal degrees
+                off += sp.oscDepth * a * fade * std::sin (twoPi * sp.oscRateHz * tt);
+            if (orn.gamak && a > 0.7)                                         // gamak: strong swing up to the next degree
+            {
+                const double g = (a - 0.7) / 0.3;
+                off += g * fade * o.upper * 0.5 * (1.0 - std::cos (twoPi * sp.gamakRateHz * tt));
+            }
+        }
+        return off;
     }
 
     void noteOff (int inCh, uint8_t note, uint8_t vel, MidiSink& out)
@@ -320,6 +483,7 @@ private:
         out.send (msg, 3);
         v.active = false;
         v.stamp = clock++;
+        lastNoteOffTime = (double) sampleClock / sampleRate;
     }
 
     TuningTable table {};
@@ -331,8 +495,18 @@ private:
     Voice voices[16];
     uint8_t noteMap[16][128];
     double chanOffset[16];
+    double ornOffset[16] {};
+    OrnVoice ornState[16];
     double userBendSemis = 0.0;
     uint64_t clock = 1;
+
+    OrnamentSettings orn;
+    std::array<uint8_t, 128> ornFlags {};
+    double sampleRate = 48000.0;
+    uint64_t sampleClock = 0;
+    double lastNoteOnTime = -1.0e9, lastNoteOffTime = -1.0e9;   // seconds
+    double lastTargetSemis = -1.0;
+    double modWheel = 0.0, breath = 0.0;
 };
 
 } // namespace mm

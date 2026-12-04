@@ -135,6 +135,12 @@ void KeyStrip::paint (juce::Graphics& g)
         }
         g.setColour (fill);
         g.fillRoundedRectangle (r, 3.0f);
+        if (ornFlags[(size_t) k] != 0)   // this key gets andolan / vibrato
+        {
+            g.setColour (ink.withAlpha (0.8f));
+            g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+            g.drawText ("~", r.withTrimmedTop (r.getHeight() * 0.62f).removeFromTop (20.0f), juce::Justification::centred);
+        }
 
         auto bottom = r.removeFromBottom (44.0f);
         g.setColour (ink);
@@ -167,6 +173,12 @@ void KeyStrip::paint (juce::Graphics& g)
         g.setColour (fill);
         g.fillRoundedRectangle (r, 3.0f);
 
+        if (ornFlags[(size_t) k] != 0)
+        {
+            g.setColour (ink.withAlpha (0.85f));
+            g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+            g.drawText ("~", r.withHeight (22.0f), juce::Justification::centred);
+        }
         auto textArea = r.withTrimmedTop (r.getHeight() * 0.28f).reduced (0.0f, 4.0f);
         const auto centre = textArea.getCentre();
         juce::Graphics::ScopedSaveState save (g);
@@ -213,22 +225,164 @@ void SegmentedChoice::resized()
         buttons[i]->setBounds (i == n - 1 ? r : r.removeFromLeft (w));
 }
 
+// ============================================================ DegreeEditor
+
+void DegreeEditor::configureSlider (juce::Slider& s, double max)
+{
+    s.setSliderStyle (juce::Slider::LinearHorizontal);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 72, 22);
+    s.setRange (0.0, max, 0.1);
+    s.setMouseDragSensitivity (600);
+    s.setVelocityBasedMode (false);
+    s.textFromValueFunction = [] (double v) { return juce::String (v, 1); };
+    // accepts cents ("386.3") or a ratio ("5/4")
+    s.valueFromTextFunction = [] (const juce::String& t)
+    {
+        const auto txt = t.trim();
+        if (txt.containsChar ('/'))
+        {
+            const double a = txt.upToFirstOccurrenceOf ("/", false, false).getDoubleValue();
+            const double b = txt.fromFirstOccurrenceOf ("/", false, false).getDoubleValue();
+            if (a > 0 && b > 0) return mm::ratioToCents (a / b);
+        }
+        return txt.getDoubleValue();
+    };
+}
+
+void DegreeEditor::setScale (const mm::Scale& s, int rootPc)
+{
+    cents = s.cents.empty() ? std::vector<double> { 0.0 } : s.cents;
+    period = s.period > 0 ? s.period : 1200.0;
+    root = rootPc;
+    rebuild();
+}
+
+void DegreeEditor::addDegree()
+{
+    const double last = cents.back();
+    cents.push_back (juce::jmin (period - 0.1, last + (period - last) * 0.5));
+    rebuild();
+    if (onChange) onChange();
+}
+
+void DegreeEditor::removeLastDegree()
+{
+    if (cents.size() <= 1) return;
+    cents.pop_back();
+    rebuild();
+    if (onChange) onChange();
+}
+
+void DegreeEditor::rebuild()
+{
+    rows.clear();
+    const int n = (int) cents.size();
+    for (int i = 0; i <= n; ++i)           // n = period row
+    {
+        Row r;
+        r.index = std::make_unique<juce::Label> (juce::String(), i == n ? juce::String ("P") : juce::String (i + 1));
+        r.index->setColour (juce::Label::textColourId, Colours_::dim);
+        r.index->setJustificationType (juce::Justification::centredRight);
+        r.note = std::make_unique<juce::Label>();
+        r.note->setColour (juce::Label::textColourId, Colours_::dim);
+        r.note->setFont (juce::FontOptions (12.5f));
+        addAndMakeVisible (*r.index);
+        addAndMakeVisible (*r.note);
+
+        if (i == 0)
+        {
+            r.note->setText ("0.0   root", juce::dontSendNotification);
+        }
+        else
+        {
+            r.slider = std::make_unique<juce::Slider>();
+            const bool isPeriod = i == n;
+            configureSlider (*r.slider, isPeriod ? 4800.0 : period);
+            if (isPeriod) r.slider->setRange (100.0, 4800.0, 0.1);
+            r.slider->setValue (isPeriod ? period : cents[(size_t) i], juce::dontSendNotification);
+            r.slider->onValueChange = [this, i, isPeriod]
+            {
+                const double v = rows[(size_t) i].slider->getValue();
+                if (isPeriod)
+                {
+                    period = v;
+                    for (size_t k = 1; k < rows.size() - 1; ++k)
+                        if (rows[k].slider) rows[k].slider->setRange (0.0, period, 0.1);
+                }
+                else
+                    cents[(size_t) i] = v;
+                updateNotes();
+                if (onChange) onChange();
+            };
+            addAndMakeVisible (*r.slider);
+        }
+        rows.push_back (std::move (r));
+    }
+    setSize (getWidth() > 0 ? getWidth() : 320, (n + 1) * rowHeight + 4);
+    updateNotes();
+    resized();
+}
+
+void DegreeEditor::updateNotes()
+{
+    const auto names = MicroMaqamProcessor::noteNames();
+    for (size_t i = 1; i < rows.size(); ++i)
+    {
+        const bool isPeriod = i == rows.size() - 1;
+        const double c = isPeriod ? period : cents[i];
+        const double absC = root * 100.0 + c;
+        const int nn = (int) std::lround (absC / 100.0);
+        const double dev = absC - nn * 100.0;
+        juce::String s = isPeriod ? juce::String ("period") : names[mm::posMod (nn, 12)];
+        if (! isPeriod && std::abs (dev) >= 0.05) s << " " << (dev > 0 ? "+" : "") << juce::String (dev, 1);
+        rows[i].note->setText (s, juce::dontSendNotification);
+    }
+}
+
+void DegreeEditor::resized()
+{
+    int y = 2;
+    for (auto& r : rows)
+    {
+        auto line = juce::Rectangle<int> (0, y, getWidth(), rowHeight - 4);
+        r.index->setBounds (line.removeFromLeft (24));
+        line.removeFromLeft (4);
+        r.note->setBounds (line.removeFromRight (78));
+        if (r.slider) r.slider->setBounds (line);
+        else r.note->setBounds (r.note->getBounds().withLeft (line.getX()));
+        y += rowHeight;
+    }
+}
+
 // ============================================================ MainPanel
 
-juce::Label& MainPanel::makeLabel (const char* t)
+juce::Label& MainPanel::labelFor (juce::Component& c, const char* t)
 {
     auto* l = labels.add (new juce::Label ({}, u (t)));
     l->setFont (juce::FontOptions (13.0f));
     l->setColour (juce::Label::textColourId, Colours_::dim);
-    addAndMakeVisible (l);
+    addChildComponent (l);
+    labelMap.push_back ({ &c, l });
     return *l;
 }
 
 MainPanel::MainPanel (MicroMaqamProcessor& p) : proc (p)
 {
     using namespace Colours_;
+    auto& st = proc.apvts;
 
-    // --- scale menu, grouped by tradition ---
+    // ---------- page selector ----------
+    const char* pageNames[] = { "Tuning", "Ornaments", "User scale" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = pageButtons[i];
+        b.setButtonText (pageNames[i]);
+        b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 2 ? juce::Button::ConnectedOnRight : 0));
+        b.onClick = [this, i] { setPage (i); };
+        addAndMakeVisible (b);
+    }
+
+    // ---------- Tuning page ----------
     std::string cat;
     const auto& all = mm::builtinScales();
     for (size_t i = 0; i < all.size(); ++i)
@@ -236,40 +390,126 @@ MainPanel::MainPanel (MicroMaqamProcessor& p) : proc (p)
         if (all[i].category != cat) { cat = all[i].category; scaleBox.addSectionHeading (u (cat)); }
         scaleBox.addItem (u (all[i].name), (int) i + 1);
     }
-    scaleBox.addSectionHeading ("Custom");
+    scaleBox.addSectionHeading ("Custom / user");
     scaleBox.addItem ("Custom: " + proc.getCustomScaleName(), (int) all.size() + 1);
     rootBox.addItemList (MicroMaqamProcessor::noteNames(), 1);
-    addAndMakeVisible (scaleBox);
-    addAndMakeVisible (rootBox);
 
-    auto& st = proc.apvts;
     mappingSeg  = std::make_unique<SegmentedChoice> (*st.getParameter (ParamIDs::mapping),  juce::StringArray { "Auto", "12-key", "Sequential" });
     unmappedSeg = std::make_unique<SegmentedChoice> (*st.getParameter (ParamIDs::unmapped), juce::StringArray { "Play 12-TET", "Mute", "Nearest" });
     outputSeg   = std::make_unique<SegmentedChoice> (*st.getParameter (ParamIDs::output),   juce::StringArray { "Pitch bend (MPE)", "MTS SysEx", "MTS-ESP" });
-    for (auto* s : { mappingSeg.get(), unmappedSeg.get(), outputSeg.get() }) addAndMakeVisible (s);
 
-    for (auto* s : { &fineSlider, &refASlider, &bendSlider, &pbInSlider, &chFirstSlider, &chLastSlider })
+    for (auto* s : { &fineSlider, &refASlider, &bendSlider, &pbInSlider, &chFirstSlider, &chLastSlider, &ornAutoSlider, &glideSlider })
     {
         s->setSliderStyle (juce::Slider::LinearHorizontal);
         s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 24);
-        addAndMakeVisible (s);
     }
-
     rpnToggle.setButtonText ("Send bend range to the instrument (RPN 0)");
-    addAndMakeVisible (rpnToggle);
-
     importButton.setButtonText ("Load .scl file...");
     importButton.onClick = [this] { importScala(); };
     resendButton.setButtonText ("Resend tuning");
     resendButton.onClick = [this] { proc.resendTuning(); };
     exportTunButton.setButtonText ("Export .tun");
-    exportTunButton.setTooltip ("Diva, Repro, Omnisphere, Serum...");
     exportTunButton.onClick = [this] { exportTuning (true); };
     exportSclButton.setButtonText ("Export .scl + .kbm");
-    exportSclButton.setTooltip ("Ableton Live 12, Surge XT, Pianoteq...");
     exportSclButton.onClick = [this] { exportTuning (false); };
-    for (auto* b : { &importButton, &resendButton, &exportTunButton, &exportSclButton }) addAndMakeVisible (b);
 
+    labelFor (scaleBox, "Scale");
+    labelFor (rootBox, "Root note");
+    labelFor (fineSlider, "Root fine tune (cents)");
+    labelFor (refASlider, "Reference A4 (Hz)");
+    labelFor (*mappingSeg, "Key mapping");
+    labelFor (*unmappedSeg, "Out-of-scale keys (12-key mode)");
+    labelFor (*outputSeg, "Output to instrument");
+    labelFor (bendSlider, "Instrument bend range (+/- st)");
+    labelFor (pbInSlider, "Pitch wheel range (+/- st)");
+    labelFor (chFirstSlider, "First channel");
+    labelFor (chLastSlider, "Last channel");
+
+    pageComps[0] = { &scaleBox, &importButton, &resendButton, &exportTunButton, &exportSclButton, &rootBox, &fineSlider, &refASlider,
+                     mappingSeg.get(), unmappedSeg.get(), outputSeg.get(), &bendSlider, &pbInSlider, &chFirstSlider, &chLastSlider, &rpnToggle };
+
+    // ---------- Ornaments page ----------
+    ornOnButton.setButtonText ("Ornaments");
+    ornOnButton.setClickingTogglesState (true);
+    const char* ornNames[] = { "Meend", "Kan", "Andolan / vibrato", "Gamak" };
+    juce::TextButton* ornButtons[] = { &meendButton, &kanButton, &andolanButton, &gamakButton };
+    for (int i = 0; i < 4; ++i)
+    {
+        ornButtons[i]->setButtonText (ornNames[i]);
+        ornButtons[i]->setClickingTogglesState (true);
+        ornButtons[i]->setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 3 ? juce::Button::ConnectedOnRight : 0));
+    }
+    styleSeg = std::make_unique<SegmentedChoice> (*st.getParameter (ParamIDs::ornStyle), juce::StringArray { "Auto", "Indian", "Arabic", "Turkish", "Persian" });
+    ctrlSeg  = std::make_unique<SegmentedChoice> (*st.getParameter (ParamIDs::ornCtrl),  juce::StringArray { "Off", "Mod wheel", "Breath", "Both" });
+    ornInfo.setJustificationType (juce::Justification::topLeft);
+    ornInfo.setFont (juce::FontOptions (13.0f));
+    ornInfo.setColour (juce::Label::textColourId, text);
+    ornInfo.setMinimumHorizontalScale (1.0f);
+
+    labelFor (meendButton, "Active ornaments");
+    labelFor (*styleSeg, "Style");
+    labelFor (ornAutoSlider, "Auto amount (%)  - base level on every note");
+    labelFor (*ctrlSeg, "Expressive control (adds to the auto amount)");
+    labelFor (glideSlider, "Meend time (ms)");
+
+    pageComps[1] = { &ornOnButton, &meendButton, &kanButton, &andolanButton, &gamakButton, styleSeg.get(), &ornAutoSlider,
+                     ctrlSeg.get(), &glideSlider, &ornInfo };
+
+    // ---------- User scale page ----------
+    nameEditor.setFont (juce::FontOptions (14.0f));
+    nameEditor.onTextChange = [this] { userScale.name = nameEditor.getText().toStdString(); pushUserScale(); };
+    fromCurrentButton.setButtonText ("Start from current scale");
+    fromCurrentButton.onClick = [this]
+    {
+        auto cur = proc.getCurrentScale();
+        const bool wasCustom = (int) proc.apvts.getRawParameterValue (ParamIDs::scale)->load() == MicroMaqamProcessor::customScaleIndex();
+        if (! wasCustom) cur.name += " (user)";
+        userScale = cur;
+        nameEditor.setText (u (userScale.name), false);
+        degreeEditor.setScale (userScale, (int) proc.apvts.getRawParameterValue (ParamIDs::root)->load());
+        pushUserScale();
+    };
+    from12Button.setButtonText ("Start from 12-EDO");
+    from12Button.onClick = [this]
+    {
+        userScale = mm::Scale { "Custom", "New scale", {}, 1200.0, "User scale" };
+        for (int i = 0; i < 12; ++i) userScale.cents.push_back (i * 100.0);
+        nameEditor.setText ("New scale", false);
+        degreeEditor.setScale (userScale, (int) proc.apvts.getRawParameterValue (ParamIDs::root)->load());
+        pushUserScale();
+    };
+    addDegreeButton.setButtonText ("+ Add degree");
+    addDegreeButton.onClick = [this] { degreeEditor.addDegree(); };
+    removeDegreeButton.setButtonText ("- Remove last");
+    removeDegreeButton.onClick = [this] { degreeEditor.removeLastDegree(); };
+    degreeEditor.onChange = [this] { pushUserScale(); };
+    degreeViewport.setViewedComponent (&degreeEditor, false);
+    degreeViewport.setScrollBarsShown (true, false);
+
+    saveLibButton.setButtonText ("Save to library");
+    saveLibButton.onClick = [this] { saveToLibrary(); };
+    loadLibButton.setButtonText ("Load");
+    loadLibButton.onClick = [this] { loadFromLibrary (libraryList.getSelectedRow()); };
+    deleteLibButton.setButtonText ("Delete");
+    deleteLibButton.onClick = [this] { deleteFromLibrary (libraryList.getSelectedRow()); };
+    libraryList.setRowHeight (24);
+    libraryList.setColour (juce::ListBox::backgroundColourId, panel);
+    libraryList.setColour (juce::ListBox::outlineColourId, line);
+    libraryList.setOutlineThickness (1);
+    userHint.setFont (juce::FontOptions (12.0f));
+    userHint.setColour (juce::Label::textColourId, dim);
+    userHint.setJustificationType (juce::Justification::topLeft);
+
+    labelFor (nameEditor, "Scale name");
+    labelFor (degreeViewport, "Degrees in cents from the root (drag, or double-click and type cents or a ratio like 5/4)");
+    labelFor (libraryList, "User library - shared by all projects (double-click to load)");
+
+    pageComps[2] = { &nameEditor, &fromCurrentButton, &from12Button, &degreeViewport, &addDegreeButton, &removeDegreeButton,
+                     &libraryList, &saveLibButton, &loadLibButton, &deleteLibButton, &userHint };
+
+    for (auto& pc : pageComps) for (auto* c : pc) addChildComponent (c);
+
+    // ---------- attachments ----------
     scaleAtt   = std::make_unique<ComboAtt> (st, ParamIDs::scale, scaleBox);
     rootAtt    = std::make_unique<ComboAtt> (st, ParamIDs::root, rootBox);
     fineAtt    = std::make_unique<SliderAtt> (st, ParamIDs::rootFine, fineSlider);
@@ -278,14 +518,16 @@ MainPanel::MainPanel (MicroMaqamProcessor& p) : proc (p)
     pbInAtt    = std::make_unique<SliderAtt> (st, ParamIDs::pbIn, pbInSlider);
     chFirstAtt = std::make_unique<SliderAtt> (st, ParamIDs::chFirst, chFirstSlider);
     chLastAtt  = std::make_unique<SliderAtt> (st, ParamIDs::chLast, chLastSlider);
+    ornAutoAtt = std::make_unique<SliderAtt> (st, ParamIDs::ornAuto, ornAutoSlider);
+    glideAtt   = std::make_unique<SliderAtt> (st, ParamIDs::ornGlide, glideSlider);
     rpnAtt     = std::make_unique<ButtonAtt> (st, ParamIDs::sendRpn, rpnToggle);
+    ornOnAtt   = std::make_unique<ButtonAtt> (st, ParamIDs::ornOn, ornOnButton);
+    meendAtt   = std::make_unique<ButtonAtt> (st, ParamIDs::ornMeend, meendButton);
+    kanAtt     = std::make_unique<ButtonAtt> (st, ParamIDs::ornKan, kanButton);
+    andolanAtt = std::make_unique<ButtonAtt> (st, ParamIDs::ornAndolan, andolanButton);
+    gamakAtt   = std::make_unique<ButtonAtt> (st, ParamIDs::ornGamak, gamakButton);
 
-    // labels, in the order used by resized()
-    for (auto* t : { "Scale", "Root note", "Root fine tune (cents)", "Reference A4 (Hz)", "Key mapping",
-                     "Out-of-scale keys (12-key mode)", "Output to instrument",
-                     "Instrument bend range (+/- st)", "Pitch wheel range (+/- st)", "First channel", "Last channel" })
-        makeLabel (t);
-
+    // ---------- right side ----------
     scaleTitle.setFont (juce::FontOptions (21.0f, juce::Font::bold));
     scaleTitle.setColour (juce::Label::textColourId, gold);
     scaleInfo.setFont (juce::FontOptions (14.0f));
@@ -311,11 +553,116 @@ MainPanel::MainPanel (MicroMaqamProcessor& p) : proc (p)
     addAndMakeVisible (keys);
 
     setSize (baseWidth, baseHeight);
+    setPage (0);
+    refreshLibrary();
     refresh (true);
     startTimerHz (12);
 }
 
 MainPanel::~MainPanel() { stopTimer(); }
+
+void MainPanel::setPage (int newPage)
+{
+    page = newPage;
+    for (int i = 0; i < 3; ++i)
+    {
+        pageButtons[i].setToggleState (i == page, juce::dontSendNotification);
+        for (auto* c : pageComps[i]) c->setVisible (i == page);
+    }
+    for (auto& [c, l] : labelMap) l->setVisible (c->isVisible());
+    if (page == 2) { loadUserEditorFromProcessor(); refreshLibrary(); }
+    resized();
+}
+
+// ---------------- user scale page ----------------
+
+void MainPanel::loadUserEditorFromProcessor()
+{
+    const bool isCustom = (int) proc.apvts.getRawParameterValue (ParamIDs::scale)->load() == MicroMaqamProcessor::customScaleIndex();
+    userScale = proc.getCurrentScale();
+    if (! isCustom) userScale.name += " (user)";
+    nameEditor.setText (u (userScale.name), false);
+    degreeEditor.setScale (userScale, (int) proc.apvts.getRawParameterValue (ParamIDs::root)->load());
+    userHint.setText (isCustom ? "Editing the custom scale. Changes are heard immediately."
+                               : "Showing a copy of the current scale. Your first edit switches to it as the custom scale.",
+                      juce::dontSendNotification);
+}
+
+void MainPanel::pushUserScale()
+{
+    userScale.cents = degreeEditor.getCents();
+    userScale.period = degreeEditor.getPeriod();
+    userScale.category = "Custom";
+    userScale.info = "User scale (" + std::to_string (userScale.size()) + " degrees)";
+    proc.setCustomScale (userScale, true);
+    userHint.setText ("Editing the custom scale. Changes are heard immediately.", juce::dontSendNotification);
+}
+
+void MainPanel::refreshLibrary()
+{
+    libraryFiles.clear();
+    const auto dir = MicroMaqamProcessor::userLibraryDir();
+    if (dir.isDirectory())
+    {
+        libraryFiles = dir.findChildFiles (juce::File::findFiles, false, "*.scl");
+        std::sort (libraryFiles.begin(), libraryFiles.end(),
+                   [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareIgnoreCase (b.getFileName()) < 0; });
+    }
+    libraryList.updateContent();
+    libraryList.repaint();
+}
+
+void MainPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= libraryFiles.size()) return;
+    if (selected) { g.setColour (Colours_::gold.withAlpha (0.25f)); g.fillRect (0, 0, w, h); }
+    g.setColour (Colours_::text);
+    g.setFont (juce::FontOptions (13.5f));
+    g.drawText (libraryFiles[row].getFileNameWithoutExtension(), 8, 0, w - 16, h, juce::Justification::centredLeft);
+}
+
+void MainPanel::saveToLibrary()
+{
+    pushUserScale();
+    auto dir = MicroMaqamProcessor::userLibraryDir();
+    dir.createDirectory();
+    const auto name = userScale.name.empty() ? std::string ("User scale") : userScale.name;
+    const auto f = dir.getChildFile (u (mm::safeFileName (name))).withFileExtension ("scl");
+    const bool existed = f.existsAsFile();
+    if (f.replaceWithText (u (mm::makeScl (userScale)), false, false, "\n"))
+        userHint.setText ((existed ? "Updated in the library: " : "Saved to the library: ") + f.getFileName(), juce::dontSendNotification);
+    else
+        userHint.setText ("Could not write " + f.getFullPathName(), juce::dontSendNotification);
+    refreshLibrary();
+    for (int i = 0; i < libraryFiles.size(); ++i) if (libraryFiles[i] == f) libraryList.selectRow (i);
+}
+
+void MainPanel::loadFromLibrary (int row)
+{
+    if (row < 0 || row >= libraryFiles.size()) return;
+    mm::Scale s; std::string err;
+    if (! mm::parseScala (libraryFiles[row].loadFileAsString().toStdString(), s, err))
+    {
+        userHint.setText ("Cannot read " + libraryFiles[row].getFileName() + ": " + u (err), juce::dontSendNotification);
+        return;
+    }
+    userScale = s;
+    nameEditor.setText (u (userScale.name), false);
+    degreeEditor.setScale (userScale, (int) proc.apvts.getRawParameterValue (ParamIDs::root)->load());
+    pushUserScale();
+    userHint.setText ("Loaded from the library: " + libraryFiles[row].getFileName(), juce::dontSendNotification);
+}
+
+void MainPanel::deleteFromLibrary (int row)
+{
+    if (row < 0 || row >= libraryFiles.size()) return;
+    const auto f = libraryFiles[row];
+    if (f.moveToTrash())
+        userHint.setText ("Moved to the Trash: " + f.getFileName(), juce::dontSendNotification);
+    refreshLibrary();
+}
+
+// ---------------- files ----------------
 
 void MainPanel::importScala()
 {
@@ -341,7 +688,6 @@ void MainPanel::exportTuning (bool tun)
     const auto params = proc.getTuningParams();
     const auto table  = mm::computeTuning (scale, params);
 
-    // e.g. "Rast on D", "Segah on B (-8c, A442)"
     std::string name = scale.name + " on " + MicroMaqamProcessor::noteNames()[params.rootPc].toStdString();
     std::string extra;
     if (std::abs (params.rootOffsetCents) >= 0.05) extra += mm::fmt ("%+.1fc", params.rootOffsetCents);
@@ -354,7 +700,7 @@ void MainPanel::exportTuning (bool tun)
     chooser = std::make_unique<juce::FileChooser> (tun ? "Export .tun tuning file" : "Export Scala .scl + .kbm", def, tun ? "*.tun" : "*.scl");
     chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::warnAboutOverwriting,
-                          [this, tun, scale, table, name] (const juce::FileChooser& fc)
+                          [tun, scale, table, name] (const juce::FileChooser& fc)
     {
         auto f = fc.getResult();
         if (f == juce::File()) return;
@@ -382,6 +728,8 @@ void MainPanel::exportTuning (bool tun)
     });
 }
 
+// ---------------- refresh ----------------
+
 void MainPanel::timerCallback() { refresh (false); }
 
 void MainPanel::refresh (bool force)
@@ -389,6 +737,11 @@ void MainPanel::refresh (bool force)
     const auto scale = proc.getCurrentScale();
     const auto params = proc.getTuningParams();
     const auto table = mm::computeTuning (scale, params);
+    const auto orn = proc.getOrnamentSettings (scale);
+    std::array<uint8_t, 128> ornKeys {};
+    if (orn.enabled && orn.andolan) ornKeys = mm::ornamentKeyFlags (scale, table, orn.style);
+    if (orn.enabled && ! orn.andolan)   // vibrato flags only follow the andolan/vibrato switch too
+        ornKeys.fill (0);
 
     std::string key = scale.name + "|" + std::to_string (params.rootPc) + "|" + std::to_string (scale.period);
     for (double c : scale.cents) key += "," + std::to_string (c);
@@ -411,15 +764,18 @@ void MainPanel::refresh (bool force)
         list << " ---  " << juce::String (scale.period, 1).paddedLeft (' ', 7) << "   (period)\n";
         degreeList.setText (list, false);
         scaleBox.changeItemText (MicroMaqamProcessor::customScaleIndex() + 1, "Custom: " + proc.getCustomScaleName());
+        degreeEditor.setRoot (params.rootPc);
     }
 
-    if (force || table != lastTable)
+    if (force || table != lastTable || ornKeys != lastOrn)
     {
         lastTable = table;
-        keys.setData (table);
-        keysCaption.setText (table.sequential ? "C4 - B5   numbers = scale degree played by each key"
-                                              : "C4 - B5   numbers = deviation from 12-TET in cents (gold = root, teal = microtonal)",
-                             juce::dontSendNotification);
+        lastOrn = ornKeys;
+        keys.setData (table, ornKeys);
+        juce::String cap = table.sequential ? "C4 - B5   numbers = scale degree played by each key"
+                                            : "C4 - B5   numbers = deviation from 12-TET in cents (gold = root, teal = microtonal)";
+        if (orn.enabled && orn.andolan) cap << ",  ~ = andolan / vibrato";
+        keysCaption.setText (cap, juce::dontSendNotification);
     }
 
     const bool pb = outputSeg->getIndex() == (int) mm::OutputMode::PitchBend;
@@ -428,10 +784,48 @@ void MainPanel::refresh (bool force)
         if (c->isEnabled() != pb) c->setEnabled (pb);
     if (unmappedSeg->isEnabled() == table.sequential) unmappedSeg->setEnabled (! table.sequential);
 
+    // ornaments page information
+    {
+        const char* styleNames[] = { "Indian", "Arabic", "Turkish", "Persian" };
+        juce::String info;
+        info << "Style: " << styleNames[(int) orn.style]
+             << ((int) proc.apvts.getRawParameterValue (ParamIDs::ornStyle)->load() == 0 ? " (from the scale)" : "") << "\n";
+        if (! pb)
+            info << "Ornaments need the Pitch bend output (Tuning page).\n";
+        else if (! orn.enabled)
+            info << "Ornaments are off.\n";
+        else
+        {
+            const auto flags = mm::ornamentKeyFlags (scale, table, orn.style);
+            juce::StringArray degs;
+            std::vector<bool> seen ((size_t) std::max (1, scale.size()), false);
+            for (int k = 0; k < 128; ++k)
+            {
+                const int d = table.degree[(size_t) k];
+                if (flags[(size_t) k] && d >= 0 && d < scale.size() && ! seen[(size_t) d])
+                {
+                    seen[(size_t) d] = true;
+                    degs.add (nearestName (params.rootPc * 100.0 + scale.cents[(size_t) d]));
+                }
+            }
+            info << (orn.style == mm::OrnStyle::Indian ? "Andolan on: " : "Vibrato on: ")
+                 << (degs.isEmpty() ? juce::String ("no degree of this scale") : degs.joinIntoString (", ")) << "\n";
+            info << "Gamak starts above 70 % amount (push the wheel or the breath).\n";
+            const int range = (int) proc.apvts.getRawParameterValue (ParamIDs::bendRange)->load();
+            if (orn.meend && range < 7)
+                info << "Meend is limited to +/-" << range << " semitones by the bend range: use 12 for wide glides.\n";
+        }
+        info << "\nMeend: glide between notes played legato.\nKan: quick touch of the degree above.\n"
+                "Andolan: slow swing on characteristic notes (vibrato for maqam / makam).\nGamak: strong swing to the next degree.";
+        if (info != lastOrnInfo) { lastOrnInfo = info; ornInfo.setText (info, juce::dontSendNotification); }
+    }
+
     auto status = proc.getStatusText();
     status << "\n" << (table.sequential ? "Sequential mode: each key plays the next scale degree; the root is on "
                                         : "12-key mode: each key is retuned. Root: ")
            << MicroMaqamProcessor::noteNames()[params.rootPc] << "4 (MIDI " << table.rootKey << ").";
+    if (orn.enabled)
+        status << (pb ? "  Ornaments on." : "  Ornaments need the Pitch bend output.");
     if (status != lastStatus) { lastStatus = status; statusLabel.setText (status, juce::dontSendNotification); }
 }
 
@@ -462,15 +856,24 @@ void MainPanel::resized()
     auto left = area.removeFromLeft (356);
     area.removeFromLeft (36);
 
-    int li = 0;
     auto row = [&] (int h) { auto r = left.removeFromTop (h); left.removeFromTop (9); return r; };
-    auto labelled = [&] (juce::Rectangle<int> r, juce::Component& c)
+    auto labelled = [&] (juce::Rectangle<int> r, juce::Component& c, int controlHeight = 26)
     {
-        labels[li++]->setBounds (r.removeFromTop (18));
-        c.setBounds (r.removeFromTop (26));
+        for (auto& [comp, l] : labelMap) if (comp == &c) l->setBounds (r.removeFromTop (18));
+        c.setBounds (r.removeFromTop (controlHeight));
     };
     auto half = [] (juce::Rectangle<int> r, bool second) { return second ? r.withTrimmedLeft (r.getWidth() / 2 + 6) : r.withWidth (r.getWidth() / 2 - 6); };
 
+    {   // page selector
+        auto r = row (30);
+        const int w = r.getWidth() / 3;
+        for (int i = 0; i < 3; ++i) pageButtons[i].setBounds (i == 2 ? r : r.removeFromLeft (w));
+        left.removeFromTop (4);
+    }
+    const auto content = left;
+
+    // Tuning page
+    left = content;
     labelled (row (44), scaleBox);
     { auto r = row (28); importButton.setBounds (half (r, false)); resendButton.setBounds (half (r, true)); }
     { auto r = row (28); exportTunButton.setBounds (half (r, false)); exportSclButton.setBounds (half (r, true)); }
@@ -483,6 +886,44 @@ void MainPanel::resized()
     { auto r = row (44); labelled (half (r, false), chFirstSlider); labelled (half (r, true), chLastSlider); }
     rpnToggle.setBounds (row (26));
 
+    // Ornaments page
+    left = content;
+    ornOnButton.setBounds (row (36));
+    {
+        auto r = row (44);
+        for (auto& [comp, l] : labelMap) if (comp == &meendButton) l->setBounds (r.removeFromTop (18));
+        auto b = r.removeFromTop (26);
+        const int widths[] = { 72, 56, 140 };
+        meendButton.setBounds (b.removeFromLeft (widths[0]));
+        kanButton.setBounds (b.removeFromLeft (widths[1]));
+        andolanButton.setBounds (b.removeFromLeft (widths[2]));
+        gamakButton.setBounds (b);
+    }
+    labelled (row (44), *styleSeg);
+    labelled (row (44), ornAutoSlider);
+    labelled (row (44), *ctrlSeg);
+    labelled (row (44), glideSlider);
+    ornInfo.setBounds (left.withTrimmedTop (4));
+
+    // User scale page
+    left = content;
+    labelled (row (44), nameEditor);
+    { auto r = row (28); fromCurrentButton.setBounds (half (r, false)); from12Button.setBounds (half (r, true)); }
+    labelled (row (18 + 228), degreeViewport, 228);
+    degreeEditor.setSize (degreeViewport.getWidth() - degreeViewport.getScrollBarThickness() - 2, degreeEditor.getHeight());
+    degreeEditor.resized();
+    { auto r = row (28); addDegreeButton.setBounds (half (r, false)); removeDegreeButton.setBounds (half (r, true)); }
+    labelled (row (18 + 96), libraryList, 96);
+    {
+        auto r = row (28);
+        const int w = r.getWidth() / 3;
+        saveLibButton.setBounds (r.removeFromLeft (w).reduced (2, 0));
+        loadLibButton.setBounds (r.removeFromLeft (w).reduced (2, 0));
+        deleteLibButton.setBounds (r.reduced (2, 0));
+    }
+    userHint.setBounds (left);
+
+    // right side
     scaleTitle.setBounds (area.removeFromTop (30));
     scaleInfo.setBounds (area.removeFromTop (22));
     area.removeFromTop (6);
@@ -513,6 +954,9 @@ MicroMaqamEditor::MicroMaqamEditor (MicroMaqamProcessor& p)
     lnf.setColour (juce::TextButton::buttonOnColourId, gold);
     lnf.setColour (juce::TextButton::textColourOffId, text);
     lnf.setColour (juce::TextButton::textColourOnId, bg);
+    lnf.setColour (juce::TextEditor::backgroundColourId, Colours_::panel);
+    lnf.setColour (juce::TextEditor::outlineColourId, line);
+    lnf.setColour (juce::TextEditor::textColourId, text);
     setLookAndFeel (&lnf);
     addAndMakeVisible (panel);
 
