@@ -356,6 +356,47 @@ int main()
         CHECK (mm::parseScala (mm::makeScl (bp), back, err) && back.size() == 13 && near (back.period, bp.period, 1e-5));
     }
 
+
+    // --- aucune note ne reste bloquée (jeu aléatoire, toutes les gammes, mono et MPE) ---
+    {
+        unsigned seed = 1234;
+        auto rnd = [&seed] { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
+        int problems = 0;
+        for (auto& sc : mm::builtinScales()) for (int first : { 1, 2 }) for (int un = 0; un < 3; ++un) for (int ornOn = 0; ornOn < 2; ++ornOn)
+        {
+            mm::Retuner r; Capture c; mm::TuningParams p; p.rootPc = (int) (rnd() % 12); p.unmapped = (mm::Unmapped) un;
+            auto t = mm::computeTuning (sc, p);
+            r.setTuning (t); r.setBendRange (12); r.setChannels (first, first == 1 ? 1 : 4); r.setSampleRate (48000);
+            mm::OrnamentSettings o; o.enabled = ornOn; o.autoAmount = 0.5;
+            r.setOrnaments (o, mm::ornamentKeyFlags (sc, t, mm::styleForScale (sc)));
+            r.prepareBlock (c); c.msgs.clear();
+            int sounding[16][128] = {};
+            bool held[128] = {};
+            auto apply = [&]
+            {
+                for (auto& m : c.msgs)
+                {
+                    const int type = m[0] & 0xF0, ch = m[0] & 15;
+                    if (type == 0x90 && m[2] > 0) { if (sounding[ch][m[1]] > 0) ++problems; sounding[ch][m[1]]++; }
+                    else if (type == 0x80 || (type == 0x90 && m[2] == 0)) { if (sounding[ch][m[1]] > 0) sounding[ch][m[1]]--; }
+                }
+                c.msgs.clear();
+            };
+            for (int step = 0; step < 300; ++step)
+            {
+                const int k = 60 + (int) (rnd() % 13);
+                if (held[k] && (rnd() & 1)) { uint8_t m[3] = { 0x80, (uint8_t) k, 0 }; r.process (m, 3, c); held[k] = false; }
+                else if (! held[k])         { uint8_t m[3] = { 0x90, (uint8_t) k, 100 }; r.process (m, 3, c); held[k] = true; }
+                r.tick (256, c); apply();
+            }
+            for (int k = 0; k < 128; ++k) if (held[k]) { uint8_t m[3] = { 0x80, (uint8_t) k, 0 }; r.process (m, 3, c); }
+            apply();
+            for (auto& ch : sounding) for (int n : ch) if (n != 0) ++problems;
+        }
+        if (problems) std::printf ("notes bloquées / doubles : %d\n", problems);
+        CHECK (problems == 0);
+    }
+
     std::printf (failures ? "%d échec(s)\n" : "Tous les tests passent\n", failures);
     return failures ? 1 : 0;
 }

@@ -336,12 +336,20 @@ private:
         v.active = true; v.inCh = (uint8_t) inCh; v.inNote = note; v.outNote = (uint8_t) outNote; v.stamp = clock++;
         noteMap[inCh][note] = (uint8_t) ch;
 
+        // Same MIDI note as the stolen one (two keys of a microtonal scale can share a MIDI note with
+        // different bends): its note-off must come first, or the synth would keep a hanging note.
+        const bool sameNote = stolen && stolenNote == (uint8_t) outNote;
+        if (sameNote)
+        {
+            uint8_t off[3] = { (uint8_t) (0x80 | ch), stolenNote, 0 };
+            out.send (off, 3);
+        }
         chanOffset[ch] = offset;
         startOrnament (ch, note, target, heldBefore);
         sendBend (ch, out);
         uint8_t m[3] = { (uint8_t) (0x90 | ch), (uint8_t) outNote, vel };
         out.send (m, 3);
-        if (stolen && stolenNote != (uint8_t) outNote)
+        if (stolen && ! sameNote)   // different note: note-on first, so a mono/legato synth does not retrigger
         {
             uint8_t off[3] = { (uint8_t) (0x80 | ch), stolenNote, 0 };
             out.send (off, 3);
