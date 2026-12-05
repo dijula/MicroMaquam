@@ -282,12 +282,27 @@ int main()
         { Sim s; auto off = o; off.enabled = false; s.setup (find ("Bilaval"), 0, off);
           s.send ({ 0x90, 60, 100 }); s.run (1.0); CHECK (s.bendsAfter (0.0) == 0); }
 
-        // 2) kan : la note commence sur le degré supérieur (Re = 9/8) puis retombe sur Sa
-        { Sim s; auto m = o; m.gamak = false; s.setup (find ("Bilaval"), 0, m);
-          s.send ({ 0x90, 60, 100 });
-          CHECK (near (s.pitchAt (0, 0.0, 60), 60 + mm::ratioToCents (9.0 / 8) / 100, 0.002));
-          s.run (0.3);
-          CHECK (near (s.pitchAt (0, 0.3, 60), 60.0, 0.002)); }
+        // 2) kan : seulement sur les degrés traditionnels (Bilaval : Dha et Ga), déclenché par la molette
+        { Sim s; auto m = o; m.gamak = false; m.andolan = false; m.autoAmount = 0.0; m.expressive = 1;
+          s.setup (find ("Bilaval"), 0, m);
+          const double ga = 60 + mm::ratioToCents (5.0 / 4) / 100, ma = 60 + mm::ratioToCents (4.0 / 3) / 100;
+          s.send ({ 0x90, 64, 100 });                                   // molette au repos : pas de kan
+          CHECK (near (s.pitchAt (0, s.t, 64), ga, 0.002));
+          s.run (0.2); s.send ({ 0x80, 64, 0 }); s.run (0.2);
+          s.send ({ 0xB0, 1, 100 });
+          s.send ({ 0x90, 64, 100 });                                   // molette poussée : Ga commence sur ma
+          CHECK (near (s.pitchAt (0, s.t, 64), ma, 0.002));
+          s.run (0.3); CHECK (near (s.pitchAt (0, s.t, 64), ga, 0.002));
+          s.send ({ 0x80, 64, 0 }); s.run (0.2);
+          s.send ({ 0x90, 60, 100 });                                   // Sa n'est pas un degré de kan
+          CHECK (near (s.pitchAt (0, s.t, 60), 60.0, 0.002));
+          s.send ({ 0x80, 60, 0 }); s.run (0.2);
+          auto m2 = m; m2.autoAmount = 1.0; Sim s2; s2.setup (find ("Bilaval"), 0, m2);   // Auto seul ne déclenche pas le kan
+          s2.send ({ 0x90, 64, 100 }); CHECK (near (s2.pitchAt (0, s2.t, 64), ga, 0.002)); }
+        // kan des maqamat : degrés micro-tonaux + ghammaz (Rast : Mi demi-bémol, Sol)
+        { mm::TuningParams p; auto tt = mm::computeTuning (find ("Rast"), p);
+          auto f = mm::ornamentKeyFlags (find ("Rast"), tt, mm::OrnStyle::Arabic);
+          CHECK ((f[64] & mm::kOrnKan) && (f[67] & mm::kOrnKan) && (f[71] & mm::kOrnKan) && ! (f[60] & mm::kOrnKan) && ! (f[62] & mm::kOrnKan)); }
 
         // 3) meend (legato, mono canal 1) : Ga part de la hauteur de Sa et glisse ; note-on avant note-off
         { Sim s; auto m = o; m.kan = false; m.gamak = false; m.glideMs = 200; s.setup (find ("Bilaval"), 0, m);

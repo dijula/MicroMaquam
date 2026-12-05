@@ -15,7 +15,7 @@ namespace mm
 enum class OrnStyle { Indian = 0, Arabic, Turkish, Persian };
 
 // Per-key flags: which ornament a key gets when held
-enum : uint8_t { kOrnAndolan = 1, kOrnVibrato = 2 };
+enum : uint8_t { kOrnAndolan = 1, kOrnVibrato = 2, kOrnKan = 4 };
 
 struct OrnamentSettings
 {
@@ -78,6 +78,32 @@ inline bool andolanDegreesFor (const std::string& name, std::vector<int>& out)
     return false;
 }
 
+// Degrees (index in the scale, 0 = root) that receive kan: the raga's vadi and samvadi
+// (main notes, Bhatkhande), or the maqam's ghammaz / the makam's guclu (dominant).
+inline bool kanDegreesFor (const std::string& name, std::vector<int>& out)
+{
+    struct Entry { const char* name; std::vector<int> degrees; };
+    static const Entry table[] = {
+        // Indian: vadi, samvadi (Sa = 0, Re = 1, Ga = 2, ma = 3, Pa = 4, Dha = 5, Ni = 6)
+        { "Bilaval", { 5, 2 } }, { "Khamaj", { 2, 6 } }, { "Kafi", { 4, 0 } }, { "Asavari", { 5, 2 } },
+        { "Bhairavi", { 3, 0 } }, { "Bhairav", { 5, 1 } }, { "Kalyan (Yaman)", { 2, 6 } }, { "Marva", { 1, 5 } },
+        { "Purvi", { 2, 6 } }, { "Todi", { 5, 2 } }, { "Darbari Kanada", { 1, 4 } },
+        { "Bhupali", { 2, 4 } },        // pentatonic indexes: Sa Re Ga Pa Dha -> Ga, Dha
+        { "Malkauns", { 2, 0 } },       // Sa ga ma dha ni -> ma, Sa
+        // Arabic maqamat: ghammaz (dominant)
+        { "Rast", { 4 } }, { "Bayati", { 3 } }, { "Husayni", { 4 } }, { "Saba", { 2 } }, { "Saba Zamzam", { 2 } },
+        { "Hijaz", { 3 } }, { "Hijazkar", { 4 } }, { "Sikah", { 2 } }, { "Huzam", { 2 } }, { "Iraq", { 2 } },
+        { "Suznak", { 4 } }, { "Nahawand", { 4 } }, { "Kurd", { 3 } }, { "Ajam", { 4 } }, { "Nawa Athar", { 4 } }, { "Nakriz", { 4 } },
+        // Turkish makamlar: guclu (dominant)
+        { "Rast (TR)", { 4 } }, { "Uşşak", { 3 } }, { "Hüseyni", { 4 } }, { "Hicaz (TR)", { 3 } }, { "Segâh", { 2 } },
+        { "Hüzzam", { 2 } }, { "Saba (TR)", { 2 } }, { "Kürdi", { 3 } }, { "Nihavend", { 4 } }, { "Karcığar", { 3 } },
+        { "Bûselik", { 4 } }, { "Mâhur", { 4 } },
+    };
+    for (auto& e : table)
+        if (name == e.name) { out = e.degrees; return true; }
+    return false;
+}
+
 inline std::array<uint8_t, 128> ornamentKeyFlags (const Scale& sc, const TuningTable& t, OrnStyle style)
 {
     std::array<uint8_t, 128> flags {};
@@ -109,6 +135,31 @@ inline std::array<uint8_t, 128> ornamentKeyFlags (const Scale& sc, const TuningT
             const double dev = std::abs (c - 100.0 * std::round (c / 100.0));
             if (dev >= 15.0) degFlag[(size_t) d] |= kOrnVibrato;
         }
+    }
+
+    // kan: traditional degrees of the mode; other scales: the 5th degree, plus microtonal degrees (maqam styles)
+    {
+        std::vector<int> kanList;
+        if (kanDegreesFor (sc.name, kanList))
+        {
+            for (int d : kanList) if (d >= 0 && d < sc.size()) degFlag[(size_t) d] |= kOrnKan;
+        }
+        else
+        {
+            for (int d = 1; d < sc.size(); ++d)
+            {
+                const double c = sc.cents[(size_t) d];
+                const bool fifth = std::abs (c - 702.0) <= 30.0;
+                const bool micro = style != OrnStyle::Indian && std::abs (c - 100.0 * std::round (c / 100.0)) >= 15.0;
+                if (fifth || micro) degFlag[(size_t) d] |= kOrnKan;
+            }
+        }
+        if (style != OrnStyle::Indian)   // maqam / makam / dastgah: grace notes also on the microtonal degrees
+            for (int d = 1; d < sc.size(); ++d)
+            {
+                const double c = sc.cents[(size_t) d];
+                if (std::abs (c - 100.0 * std::round (c / 100.0)) >= 15.0) degFlag[(size_t) d] |= kOrnKan;
+            }
     }
 
     for (int k = 0; k < 128; ++k)

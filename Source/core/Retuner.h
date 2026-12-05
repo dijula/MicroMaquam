@@ -370,16 +370,20 @@ private:
         int sinceSend = 0;
     };
 
-    double amount() const
+    double expression() const
     {
-        double e = 0.0;
         switch (orn.expressive)
         {
-            case 1: e = modWheel; break;
-            case 2: e = breath; break;
-            case 3: e = modWheel > breath ? modWheel : breath; break;
-            default: break;
+            case 1: return modWheel;
+            case 2: return breath;
+            case 3: return modWheel > breath ? modWheel : breath;
+            default: return 0.0;
         }
+    }
+
+    double amount() const
+    {
+        const double e = expression();
         const double a = orn.autoAmount + e * (1.0 - orn.autoAmount);
         return a < 0.0 ? 0.0 : (a > 1.0 ? 1.0 : a);
     }
@@ -418,10 +422,16 @@ private:
             o.glideFrom = prev - target;                                      // start on the previous pitch
             o.glideDur = orn.glideMs / 1000.0;
         }
-        else if (orn.kan && ! chord && a >= 0.15)
+        else if (orn.kan && ! chord && (o.flags & kOrnKan))
         {
-            o.kanOffset = o.upper;                                            // touch the degree above first
-            o.kanDur = sp.kanMs / 1000.0 * (0.6 + 0.4 * a);
+            // kan: only on the traditional degrees of the mode, played with the wheel / breath
+            // (the auto amount does not trigger it; without expressive control the auto amount is used)
+            const double k = orn.expressive == 0 ? orn.autoAmount : expression();
+            if (k >= 0.15)
+            {
+                o.kanOffset = o.upper;                                        // touch the degree above first
+                o.kanDur = sp.kanMs / 1000.0 * (0.6 + 0.4 * k);
+            }
         }
         ornState[ch] = o;
         ornOffset[ch] = ornamentOffset (ornState[ch]);

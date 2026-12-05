@@ -17,6 +17,14 @@ namespace
         return s;
     }
 
+    juce::String ornMarker (uint8_t f)
+    {
+        juce::String m;
+        if (f & mm::kOrnKan) m << "^";
+        if (f & (mm::kOrnAndolan | mm::kOrnVibrato)) m << "~";
+        return m;
+    }
+
     juce::String keyName (int key)
     {
         return MicroMaqamProcessor::noteNames()[key % 12] + juce::String (key / 12 - 1);
@@ -135,11 +143,11 @@ void KeyStrip::paint (juce::Graphics& g)
         }
         g.setColour (fill);
         g.fillRoundedRectangle (r, 3.0f);
-        if (ornFlags[(size_t) k] != 0)   // this key gets andolan / vibrato
+        if (ornFlags[(size_t) k] != 0)   // ^ = kan, ~ = andolan / vibrato
         {
             g.setColour (ink.withAlpha (0.8f));
-            g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-            g.drawText ("~", r.withTrimmedTop (r.getHeight() * 0.62f).removeFromTop (20.0f), juce::Justification::centred);
+            g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+            g.drawText (ornMarker (ornFlags[(size_t) k]), r.withTrimmedTop (r.getHeight() * 0.62f).removeFromTop (20.0f), juce::Justification::centred);
         }
 
         auto bottom = r.removeFromBottom (44.0f);
@@ -177,7 +185,7 @@ void KeyStrip::paint (juce::Graphics& g)
         {
             g.setColour (ink.withAlpha (0.85f));
             g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-            g.drawText ("~", r.withHeight (22.0f), juce::Justification::centred);
+            g.drawText (ornMarker (ornFlags[(size_t) k]), r.withHeight (22.0f), juce::Justification::centred);
         }
         auto textArea = r.withTrimmedTop (r.getHeight() * 0.28f).reduced (0.0f, 4.0f);
         const auto centre = textArea.getCentre();
@@ -739,9 +747,12 @@ void MainPanel::refresh (bool force)
     const auto table = mm::computeTuning (scale, params);
     const auto orn = proc.getOrnamentSettings (scale);
     std::array<uint8_t, 128> ornKeys {};
-    if (orn.enabled && orn.andolan) ornKeys = mm::ornamentKeyFlags (scale, table, orn.style);
-    if (orn.enabled && ! orn.andolan)   // vibrato flags only follow the andolan/vibrato switch too
-        ornKeys.fill (0);
+    if (orn.enabled)
+    {
+        const uint8_t mask = (uint8_t) ((orn.andolan ? (mm::kOrnAndolan | mm::kOrnVibrato) : 0) | (orn.kan ? mm::kOrnKan : 0));
+        ornKeys = mm::ornamentKeyFlags (scale, table, orn.style);
+        for (auto& f : ornKeys) f &= mask;
+    }
 
     std::string key = scale.name + "|" + std::to_string (params.rootPc) + "|" + std::to_string (scale.period);
     for (double c : scale.cents) key += "," + std::to_string (c);
@@ -774,7 +785,7 @@ void MainPanel::refresh (bool force)
         keys.setData (table, ornKeys);
         juce::String cap = table.sequential ? "C4 - B5   numbers = scale degree played by each key"
                                             : "C4 - B5   numbers = deviation from 12-TET in cents (gold = root, teal = microtonal)";
-        if (orn.enabled && orn.andolan) cap << ",  ~ = andolan / vibrato";
+        if (orn.enabled && (orn.andolan || orn.kan)) cap << ",  ^ = kan, ~ = andolan / vibrato";
         keysCaption.setText (cap, juce::dontSendNotification);
     }
 
@@ -797,25 +808,31 @@ void MainPanel::refresh (bool force)
         else
         {
             const auto flags = mm::ornamentKeyFlags (scale, table, orn.style);
-            juce::StringArray degs;
-            std::vector<bool> seen ((size_t) std::max (1, scale.size()), false);
-            for (int k = 0; k < 128; ++k)
+            auto degreesWith = [&] (uint8_t bits)
             {
-                const int d = table.degree[(size_t) k];
-                if (flags[(size_t) k] && d >= 0 && d < scale.size() && ! seen[(size_t) d])
+                juce::StringArray degs;
+                std::vector<bool> seen ((size_t) std::max (1, scale.size()), false);
+                for (int k = 0; k < 128; ++k)
                 {
-                    seen[(size_t) d] = true;
-                    degs.add (nearestName (params.rootPc * 100.0 + scale.cents[(size_t) d]));
+                    const int d = table.degree[(size_t) k];
+                    if ((flags[(size_t) k] & bits) && d >= 0 && d < scale.size() && ! seen[(size_t) d])
+                    {
+                        seen[(size_t) d] = true;
+                        degs.add (nearestName (params.rootPc * 100.0 + scale.cents[(size_t) d]));
+                    }
                 }
-            }
+                return degs.isEmpty() ? juce::String ("none in this scale") : degs.joinIntoString (", ");
+            };
+            info << "Kan on: " << degreesWith (mm::kOrnKan)
+                 << (orn.style == mm::OrnStyle::Indian ? "  (vadi / samvadi)" : "  (dominant + microtonal degrees)") << "\n";
             info << (orn.style == mm::OrnStyle::Indian ? "Andolan on: " : "Vibrato on: ")
-                 << (degs.isEmpty() ? juce::String ("no degree of this scale") : degs.joinIntoString (", ")) << "\n";
+                 << degreesWith (mm::kOrnAndolan | mm::kOrnVibrato) << "\n";
             info << "Gamak starts above 70 % amount (push the wheel or the breath).\n";
             const int range = (int) proc.apvts.getRawParameterValue (ParamIDs::bendRange)->load();
             if (orn.meend && range < 7)
                 info << "Meend is limited to +/-" << range << " semitones by the bend range: use 12 for wide glides.\n";
         }
-        info << "\nMeend: glide between notes played legato (from 30 % amount).\nKan: quick touch of the degree above (from 15 %).\n"
+        info << "\nMeend: glide between notes played legato (from 30 % amount).\nKan: quick touch of the degree above, on the traditional degrees only, played with the wheel / breath (from 15 %).\n"
                 "Andolan: slow swing on characteristic notes (vibrato for maqam / makam).\nGamak: strong swing to the next degree (from 70 %).";
         if (info != lastOrnInfo) { lastOrnInfo = info; ornInfo.setText (info, juce::dontSendNotification); }
     }
@@ -843,6 +860,10 @@ void MainPanel::paint (juce::Graphics& g)
     g.drawText ("BL", t, juce::Justification::centredLeft);
     g.setColour (gold);
     g.drawText ("MicroMaqam", t.withTrimmedLeft (36), juce::Justification::centredLeft);
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (14.0f));
+    g.drawText ("v" + juce::String (JucePlugin_VersionString).upToLastOccurrenceOf (".0", false, false),
+                t.withTrimmedLeft (196), juce::Justification::centredLeft);
     g.setColour (dim);
     g.setFont (juce::FontOptions (13.5f));
     g.drawText ("Microtonal scales: maqam, makam, dastgah, raga, EDO, Scala", t, juce::Justification::centredRight);
