@@ -399,7 +399,6 @@ private:
         ornOffset[ch] = 0.0;
         const double now = (double) sampleClock / sampleRate;
         const double sinceOn  = now - lastNoteOnTime;
-        const double sinceOff = now - lastNoteOffTime;
         const double prev = lastTargetSemis;
         lastNoteOnTime = now;
         lastTargetSemis = target;
@@ -411,9 +410,10 @@ private:
         o.upper = upperNeighbour (key);
 
         const bool chord = sinceOn < 0.04;                                    // notes struck together
-        const bool legato = prev >= 0.0 && ! chord
-                            && (heldBefore == 1 || (heldBefore == 0 && sinceOff < 0.06));
-        if (orn.meend && legato && std::abs (prev - target) > 0.01)
+        // meend only when the notes really overlap (new key pressed before the previous one is released)
+        const bool legato = prev >= 0.0 && ! chord && heldBefore == 1;
+        // meend is a deliberate gesture: legato notes glide only from 30 % amount (auto + wheel / breath)
+        if (orn.meend && legato && a >= 0.3 && std::abs (prev - target) > 0.01)
         {
             o.glideFrom = prev - target;                                      // start on the previous pitch
             o.glideDur = orn.glideMs / 1000.0;

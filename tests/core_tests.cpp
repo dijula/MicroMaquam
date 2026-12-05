@@ -300,7 +300,24 @@ int main()
           CHECK (near (s.pitchAt (0, 0.2, 64), 60.0, 0.01));
           s.run (0.1);  const double mid = s.pitchAt (0, 0.3, 64);
           CHECK (mid > 60.5 && mid < ga - 0.5);
-          s.run (0.2);  CHECK (near (s.pitchAt (0, 0.5, 64), ga, 0.002)); }
+          s.run (0.2);  CHECK (near (s.pitchAt (0, 0.5, 64), ga, 0.002));
+          // note détachée, même avec un très court silence : pas de meend
+          s.send ({ 0x80, 64, 0 }); s.run (0.02);
+          const size_t b2 = s.log.size();
+          s.send ({ 0x90, 67, 100 });
+          int bends = 0; s.run (0.3);
+          for (size_t i = b2; i < s.log.size(); ++i) if ((s.log[i].second[0] & 0xF0) == 0xE0) ++bends;
+          CHECK (bends == 1); }                                   // seulement le bend initial de la note
+
+        // 3b) meend contrôlé : legato sans glissé au repos, glissé quand la molette est poussée
+        { Sim s; auto m = o; m.kan = false; m.gamak = false; m.andolan = false; m.autoAmount = 0.2; m.expressive = 1;
+          s.setup (find ("Bilaval"), 0, m);
+          s.send ({ 0x90, 60, 100 }); s.run (0.2); s.send ({ 0x90, 64, 100 }); s.send ({ 0x80, 60, 0 });
+          const double ga = 60 + mm::ratioToCents (5.0 / 4) / 100;
+          CHECK (near (s.pitchAt (0, s.t, 64), ga, 0.002));          // pas de meend à 20 %
+          s.run (0.2); s.send ({ 0xB0, 1, 127 });
+          s.send ({ 0x90, 67, 100 }); s.send ({ 0x80, 64, 0 });
+          CHECK (near (s.pitchAt (0, s.t, 67), ga, 0.01)); }        // molette poussée : part de Ga
 
         // 4) accord (MPE, canaux 2-16) : ni meend ni kan sur les notes frappées ensemble
         { Sim s; auto m = o; m.kan = false; s.setup (find ("Bilaval"), 0, m, 2, 16);

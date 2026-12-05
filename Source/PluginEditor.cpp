@@ -815,8 +815,8 @@ void MainPanel::refresh (bool force)
             if (orn.meend && range < 7)
                 info << "Meend is limited to +/-" << range << " semitones by the bend range: use 12 for wide glides.\n";
         }
-        info << "\nMeend: glide between notes played legato.\nKan: quick touch of the degree above.\n"
-                "Andolan: slow swing on characteristic notes (vibrato for maqam / makam).\nGamak: strong swing to the next degree.";
+        info << "\nMeend: glide between notes played legato (from 30 % amount).\nKan: quick touch of the degree above (from 15 %).\n"
+                "Andolan: slow swing on characteristic notes (vibrato for maqam / makam).\nGamak: strong swing to the next degree (from 70 %).";
         if (info != lastOrnInfo) { lastOrnInfo = info; ornInfo.setText (info, juce::dontSendNotification); }
     }
 
